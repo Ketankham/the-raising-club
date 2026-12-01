@@ -61,6 +61,9 @@ export interface LearnerCourse {
   skipToCertEnabled: boolean;
   isFree: boolean;
   priceCents: number;
+  /** Organization offering the course (null = The Raising Club). */
+  hostName: string | null;
+  membersOnly: boolean;
   skills: { id: string; label: string }[];
   chapters: LearnerChapter[];
   hasQuiz: boolean;
@@ -82,7 +85,7 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
     .select(
       `id, slug, title, subtitle, summary, description, cover_image_url, intro_video_provider,
        intro_video_url, age_min_months, age_max_months, estimated_learning_minutes, mode,
-       skip_to_cert_enabled, status, is_free, price_cents,
+       skip_to_cert_enabled, status, is_free, price_cents, host_name, audience,
        course_skills ( skills ( id, label ) ),
        course_quizzes ( id ),
        course_chapters (
@@ -198,6 +201,8 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
     skipToCertEnabled: c.skip_to_cert_enabled,
     isFree: c.is_free ?? true,
     priceCents: c.price_cents ?? 0,
+    hostName: c.host_name ?? null,
+    membersOnly: c.audience === "org_members",
     skills: (c.course_skills ?? []).map((s: any) => s.skills).filter(Boolean).map((s: any) => ({ id: s.id, label: s.label })),
     chapters,
     hasQuiz: (c.course_quizzes ?? []).length > 0,
@@ -347,6 +352,8 @@ export interface CertificateView {
   signer2Name: string | null;
   signer2Title: string | null;
   footerDisclaimer: string | null;
+  /** Organization that offered the course (null = The Raising Club). */
+  hostName: string | null;
 }
 
 export async function getMyCertificate(slug: string): Promise<CertificateView | null> {
@@ -355,7 +362,7 @@ export async function getMyCertificate(slug: string): Promise<CertificateView | 
   if (!user) return null;
   const { data } = await supabase
     .from("certificates")
-    .select(`*, courses!inner ( slug )`)
+    .select(`*, courses!inner ( slug, host_name )`)
     .eq("user_id", user.id)
     .eq("courses.slug", slug)
     .maybeSingle();
@@ -374,6 +381,7 @@ export async function getMyCertificate(slug: string): Promise<CertificateView | 
     signer2Name: data.signer2_name,
     signer2Title: data.signer2_title,
     footerDisclaimer: data.footer_disclaimer,
+    hostName: (Array.isArray(data.courses) ? data.courses[0] : data.courses)?.host_name ?? null,
   };
 }
 

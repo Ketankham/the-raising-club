@@ -85,3 +85,26 @@ export async function requireEventManager() {
   if (orgIds.length === 0) return redirect("/dashboard");
   return { ...ctx, isAdmin: false as const, orgIds };
 }
+
+/**
+ * Org course authoring (/manage/courses): an owner/admin of an organization a
+ * platform admin enabled for course authoring. Platform admins are sent to the
+ * admin course console. Returns the orgs the user may author for.
+ */
+export async function requireOrgCourseAuthor() {
+  const ctx = await requireUserProfile();
+  if (ctx.profile.role === "admin") return redirect("/admin/courses");
+  const { data } = await ctx.supabase
+    .from("organization_members")
+    .select("org_id, organizations!inner ( id, name, can_author_courses )")
+    .eq("user_id", ctx.user.id)
+    .eq("status", "active")
+    .in("member_role", ["owner", "admin"])
+    .eq("organizations.can_author_courses", true);
+  const orgs = (data ?? []).map((r: { organizations: unknown }) => {
+    const o = (Array.isArray(r.organizations) ? r.organizations[0] : r.organizations) as { id: string; name: string };
+    return { id: o.id, name: o.name };
+  });
+  if (orgs.length === 0) return redirect("/dashboard");
+  return { ...ctx, orgs };
+}

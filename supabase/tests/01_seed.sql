@@ -34,3 +34,5 @@ insert into household_members (household_id, user_id, member_role, status) value
 insert into conversations (id, kind, created_by) values ('50000000-0000-0000-0000-000000000001', 'direct', '00000000-0000-0000-0000-00000000000f');
 insert into staff_invitations (org_id, email, token) values ('10000000-0000-0000-0000-000000000001', 'staff@x.test', '60000000-0000-0000-0000-000000000001');
 insert into children (id, parent_user_id) values ('70000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000f');
+-- Second org (not enabled for course authoring), owned by parent2.
+insert into organizations (id, name, owner_user_id) values ('10000000-0000-0000-0000-000000000002', 'Other Org', '00000000-0000-0000-0000-00000000000f');

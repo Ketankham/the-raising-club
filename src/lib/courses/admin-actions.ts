@@ -6,6 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe/server";
 import { cancelCourseEnrollment } from "./refund";
 import { sanitizeRichHtml } from "@/lib/sanitize-html";
+import { emitNotification } from "@/lib/notifications/emit";
 import type { CourseEditorInput, BundleInput, SaveResult } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -38,10 +39,15 @@ export async function adminCancelCourseEnrollment(
   return { ok: true, refunded: res.refunded, amountCents: res.amountCents };
 }
 
-/** Course/bundle authoring is platform-admin only. Server actions are public
- *  POST endpoints, so this must be enforced here, not just by hiding the UI. */
+type Supa = Awaited<ReturnType<typeof createClient>>;
+
+/**
+ * Who may author courses: a platform admin, or an owner/admin of an
+ * organization a platform admin enabled for course authoring (0050). Server
+ * actions are public POST endpoints, so this is enforced here AND in RLS.
+ */
 async function requireCourseAuthor(): Promise<
-  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; userId: string }
+  | { ok: true; supabase: Supa; userId: string; isAdmin: boolean; authorOrgIds: string[] }
   | { ok: false; result: SaveResult }
 > {
   const supabase = await createClient();
@@ -54,10 +60,46 @@ async function requireCourseAuthor(): Promise<
     .select("role, deactivated_at")
     .eq("id", user.id)
     .maybeSingle();
-  if ((me as any)?.role !== "admin" || (me as any)?.deactivated_at) {
-    return { ok: false, result: { ok: false, reason: "forbidden" } };
+  if (!me || (me as any).deactivated_at) return { ok: false, result: { ok: false, reason: "forbidden" } };
+  if ((me as any).role === "admin") {
+    return { ok: true, supabase, userId: user.id, isAdmin: true, authorOrgIds: [] };
   }
-  return { ok: true, supabase, userId: user.id };
+  const authorOrgIds = await myCourseAuthorOrgIds(supabase, user.id);
+  if (authorOrgIds.length === 0) return { ok: false, result: { ok: false, reason: "forbidden" } };
+  return { ok: true, supabase, userId: user.id, isAdmin: false, authorOrgIds };
+}
+
+/** Orgs where the user is an active owner/admin AND course authoring is enabled. */
+async function myCourseAuthorOrgIds(supabase: Supa, userId: string): Promise<string[]> {
+  const { data } = await supabase
+    .from("organization_members")
+    .select("org_id, organizations!inner ( can_author_courses )")
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .in("member_role", ["owner", "admin"])
+    .eq("organizations.can_author_courses", true);
+  return (data ?? []).map((r: any) => r.org_id as string);
+}
+
+/** Bundles, refunds and reviews stay platform-admin only. */
+async function requirePlatformAdmin(): Promise<
+  { ok: true; supabase: Supa; userId: string } | { ok: false; result: SaveResult }
+> {
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth;
+  if (!auth.isAdmin) return { ok: false, result: { ok: false, reason: "forbidden" } };
+  return { ok: true, supabase: auth.supabase, userId: auth.userId };
+}
+
+function revalidateCourseLists(courseId?: string) {
+  revalidatePath("/admin/courses");
+  revalidatePath("/admin/courses/review");
+  revalidatePath("/manage/courses");
+  revalidatePath("/courses");
+  if (courseId) {
+    revalidatePath(`/admin/courses/${courseId}/edit`);
+    revalidatePath(`/manage/courses/${courseId}/edit`);
+  }
 }
 
 /** Keep the original publish date across edits; only stamp it on first publish. */
@@ -100,24 +142,36 @@ async function syncRows(
 // ---------------------------------------------------------------------------
 // Create : a minimal draft course, then redirect to the full editor.
 // ---------------------------------------------------------------------------
-export async function createCourse(title: string): Promise<SaveResult> {
+export async function createCourse(title: string, orgId?: string | null): Promise<SaveResult> {
   const auth = await requireCourseAuthor();
   if (!auth.ok) return auth.result;
   const { supabase } = auth;
-  const user = { id: auth.userId };
+
+  // Admins create TRC courses (or, if they pass one, a course for an org).
+  // Org authors always create for one of THEIR enabled orgs.
+  const owningOrg: string | null = auth.isAdmin ? orgId ?? null : orgId ?? auth.authorOrgIds[0] ?? null;
+  if (!auth.isAdmin && (!owningOrg || !auth.authorOrgIds.includes(owningOrg))) {
+    return { ok: false, reason: "forbidden" };
+  }
 
   const slug = slugify(title, "course");
   const { data, error } = await supabase
     .from("courses")
-    .insert({ title: title.trim() || "Untitled course", slug, created_by: user.id, status: "draft" })
+    .insert({
+      title: title.trim() || "Untitled course",
+      slug,
+      created_by: auth.userId,
+      status: "draft",
+      org_id: owningOrg,
+    })
     .select("id, slug")
     .single();
 
   if (error) {
     const forbidden = /row-level security|policy/i.test(error.message);
-    return { ok: false, reason: forbidden ? "forbidden" : "error", message: error.message };
+    return { ok: false, reason: forbidden ? "forbidden" : "error", message: forbidden ? undefined : error.message };
   }
-  revalidatePath("/admin/courses");
+  revalidateCourseLists();
   return { ok: true, id: data.id, slug: data.slug };
 }
 
@@ -134,9 +188,20 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
   try {
     const { data: current } = await supabase
       .from("courses")
-      .select("published_at")
+      .select("published_at, status, org_id")
       .eq("id", courseId)
       .maybeSingle();
+    if (!current) return { ok: false, reason: "forbidden" };
+
+    // Org authors can't publish, price or feature (admins review + publish);
+    // the DB enforces the same rules (0050) — mirrored here so the save is honest.
+    const isOrgCourse = !!(current as any).org_id;
+    const status =
+      !auth.isAdmin && input.status === "published" && (current as any).status !== "published"
+        ? ((current as any).status as typeof input.status)
+        : input.status;
+    const isFree = auth.isAdmin ? input.isFree : true;
+    const audience = isOrgCourse ? input.audience : "public";
 
     // 1) Course basics.
     const { data: updated, error: courseErr } = await supabase
@@ -149,20 +214,21 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
         cover_image_url: input.coverImageUrl || null,
         intro_video_provider: input.introVideoProvider,
         intro_video_url: input.introVideoUrl || null,
-        status: input.status,
+        status,
+        audience,
         category_id: input.categoryId,
         approach_id: input.approachId,
         care_type: input.careType,
         age_min_months: input.ageMinMonths,
         age_max_months: input.ageMaxMonths,
-        is_free: input.isFree,
-        price_cents: input.isFree ? 0 : input.priceCents,
-        compare_at_price_cents: input.compareAtPriceCents,
+        is_free: isFree,
+        price_cents: isFree ? 0 : input.priceCents,
+        compare_at_price_cents: isFree ? null : input.compareAtPriceCents,
         estimated_learning_minutes: input.estimatedLearningMinutes,
         mode: input.mode || "Online · Self-paced",
         skip_to_cert_enabled: input.skipToCertEnabled,
-        is_featured: input.isFeatured,
-        published_at: nextPublishedAt(input.status, (current as any)?.published_at),
+        is_featured: auth.isAdmin ? input.isFeatured : false,
+        published_at: nextPublishedAt(status, (current as any)?.published_at),
       })
       .eq("id", courseId)
       .select("id, slug")
@@ -318,9 +384,7 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
       if (skInsErr) throw new Error(`course_skills: ${skInsErr.message}`);
     }
 
-    revalidatePath("/admin/courses");
-    revalidatePath(`/admin/courses/${courseId}/edit`);
-    revalidatePath("/courses");
+    revalidateCourseLists(courseId);
     return { ok: true, id: courseId, slug: updated.slug };
   } catch (e: any) {
     return { ok: false, reason: "error", message: e?.message ?? "Save failed" };
@@ -331,9 +395,13 @@ export async function deleteCourse(id: string): Promise<SaveResult> {
   const auth = await requireCourseAuthor();
   if (!auth.ok) return auth.result;
   const { supabase } = auth;
-  const { error } = await supabase.from("courses").delete().eq("id", id);
-  if (error) return { ok: false, reason: "error", message: error.message };
-  revalidatePath("/admin/courses");
+  const { data: deleted, error } = await supabase.from("courses").delete().eq("id", id).select("id");
+  if (error) {
+    // e.g. "This course has learners — archive it instead of deleting" (0050)
+    return { ok: false, reason: "error", message: error.message };
+  }
+  if (!deleted?.length) return { ok: false, reason: "forbidden" };
+  revalidateCourseLists();
   return { ok: true, id };
 }
 
@@ -341,7 +409,7 @@ export async function deleteCourse(id: string): Promise<SaveResult> {
 // Bundles
 // ---------------------------------------------------------------------------
 export async function saveBundle(input: BundleInput): Promise<SaveResult> {
-  const auth = await requireCourseAuthor();
+  const auth = await requirePlatformAdmin();
   if (!auth.ok) return auth.result;
   const { supabase } = auth;
   const user = { id: auth.userId };
@@ -410,11 +478,180 @@ export async function saveBundle(input: BundleInput): Promise<SaveResult> {
 }
 
 export async function deleteBundle(id: string): Promise<SaveResult> {
-  const auth = await requireCourseAuthor();
+  const auth = await requirePlatformAdmin();
   if (!auth.ok) return auth.result;
   const { supabase } = auth;
   const { error } = await supabase.from("course_bundles").delete().eq("id", id);
   if (error) return { ok: false, reason: "error", message: error.message };
   revalidatePath("/admin/courses/bundles");
   return { ok: true, id };
+}
+
+// ---------------------------------------------------------------------------
+// Org course review workflow (0050)
+// ---------------------------------------------------------------------------
+export type ReviewActionResult = { ok: true } | { ok: false; message: string };
+
+const fail = (message: string): ReviewActionResult => ({ ok: false, message });
+
+/** Org author submits a draft (or a course with requested changes) for review. */
+export async function submitCourseForReview(courseId: string): Promise<ReviewActionResult> {
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return fail("You can't submit this course.");
+  const { supabase } = auth;
+
+  const { data: c } = await supabase
+    .from("courses")
+    .select("id, title, org_id, host_name, review_status, course_modules ( id )")
+    .eq("id", courseId)
+    .maybeSingle();
+  if (!c || !(c as any).org_id) return fail("Course not found.");
+  if ((c as any).review_status === "pending") return fail("This course is already waiting for review.");
+  if (!((c as any).course_modules ?? []).length) {
+    return fail("Add at least one chapter with a module before submitting.");
+  }
+
+  const { data: updated, error } = await supabase
+    .from("courses")
+    .update({ review_status: "pending" })
+    .eq("id", courseId)
+    .select("review_status")
+    .maybeSingle();
+  if (error || (updated as any)?.review_status !== "pending") return fail("Could not submit. Please try again.");
+
+  await notifyAdmins("course.review_submitted", {
+    org_name: (c as any).host_name ?? "An organization",
+    course_title: (c as any).title,
+  }, "/admin/courses/review");
+  revalidateCourseLists(courseId);
+  return { ok: true };
+}
+
+/** Org author pulls a pending submission back to keep editing. */
+export async function withdrawCourseSubmission(courseId: string): Promise<ReviewActionResult> {
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return fail("You can't change this course.");
+  const { data: updated, error } = await auth.supabase
+    .from("courses")
+    .update({ review_status: "none" })
+    .eq("id", courseId)
+    .eq("review_status", "pending")
+    .eq("status", "draft") // a live course under re-review stays in the queue
+    .select("id")
+    .maybeSingle();
+  if (error || !updated) return fail("Only a draft that is waiting for review can be withdrawn.");
+  revalidateCourseLists(courseId);
+  return { ok: true };
+}
+
+/** Admin approves: the course is published (or stays published after a re-review). */
+export async function approveCourse(courseId: string): Promise<ReviewActionResult> {
+  const auth = await requirePlatformAdmin();
+  if (!auth.ok) return fail("Forbidden");
+  const { supabase } = auth;
+  const { data: c } = await supabase
+    .from("courses")
+    .select("title, slug, published_at, submitted_by, created_by, review_status")
+    .eq("id", courseId)
+    .maybeSingle();
+  if (!c) return fail("Course not found.");
+  if ((c as any).review_status !== "pending") return fail("This course isn't waiting for review.");
+
+  const now = new Date().toISOString();
+  const { error } = await supabase
+    .from("courses")
+    .update({
+      status: "published",
+      review_status: "approved",
+      review_note: null,
+      reviewed_at: now,
+      reviewed_by: auth.userId,
+      published_at: (c as any).published_at ?? now,
+    })
+    .eq("id", courseId);
+  if (error) return fail("Could not approve. Please try again.");
+
+  const recipient = (c as any).submitted_by ?? (c as any).created_by;
+  if (recipient) {
+    await emitNotification({
+      typeKey: "course.review_approved",
+      userId: recipient,
+      vars: { course_title: (c as any).title },
+      link: `/courses/${(c as any).slug}`,
+    });
+  }
+  revalidateCourseLists(courseId);
+  return { ok: true };
+}
+
+/** Admin sends a course back with a note. A live course under re-review stays live;
+ *  an admin can unpublish it from the editor if needed. */
+export async function requestCourseChanges(courseId: string, note: string): Promise<ReviewActionResult> {
+  const auth = await requirePlatformAdmin();
+  if (!auth.ok) return fail("Forbidden");
+  const trimmed = note.trim().slice(0, 2000);
+  if (!trimmed) return fail("Add a note so the organization knows what to change.");
+  const { supabase } = auth;
+  const { data: c } = await supabase
+    .from("courses")
+    .select("title, submitted_by, created_by, review_status")
+    .eq("id", courseId)
+    .maybeSingle();
+  if (!c) return fail("Course not found.");
+  if ((c as any).review_status !== "pending") return fail("This course isn't waiting for review.");
+
+  const { error } = await supabase
+    .from("courses")
+    .update({
+      review_status: "changes_requested",
+      review_note: trimmed,
+      reviewed_at: new Date().toISOString(),
+      reviewed_by: auth.userId,
+    })
+    .eq("id", courseId);
+  if (error) return fail("Could not save. Please try again.");
+
+  const recipient = (c as any).submitted_by ?? (c as any).created_by;
+  if (recipient) {
+    await emitNotification({
+      typeKey: "course.review_changes",
+      userId: recipient,
+      vars: { course_title: (c as any).title, note: trimmed },
+      link: `/manage/courses/${courseId}/edit`,
+    });
+  }
+  revalidateCourseLists(courseId);
+  return { ok: true };
+}
+
+/** Admin turns course authoring on/off for an organization. */
+export async function setOrgCourseAuthoring(orgId: string, enabled: boolean): Promise<ReviewActionResult> {
+  const auth = await requirePlatformAdmin();
+  if (!auth.ok) return fail("Forbidden");
+  const { data: org, error } = await auth.supabase
+    .from("organizations")
+    .update({ can_author_courses: enabled, course_author_enabled_at: enabled ? new Date().toISOString() : null })
+    .eq("id", orgId)
+    .select("name, owner_user_id")
+    .maybeSingle();
+  if (error || !org) return fail("Could not update the organization.");
+  if (enabled) {
+    await emitNotification({
+      typeKey: "course.author_enabled",
+      userId: (org as any).owner_user_id,
+      vars: { org_name: (org as any).name },
+      link: "/manage/courses",
+    });
+  }
+  revalidatePath("/admin");
+  revalidatePath("/manage/courses");
+  return { ok: true };
+}
+
+/** Fan a notification out to every active platform admin (service role read). */
+async function notifyAdmins(typeKey: string, vars: Record<string, string>, link: string) {
+  const admin = createAdminClient();
+  if (!admin) return;
+  const { data } = await admin.from("profiles").select("id").eq("role", "admin").is("deactivated_at", null);
+  await Promise.all((data ?? []).map((p: any) => emitNotification({ typeKey, userId: p.id, vars, link })));
 }

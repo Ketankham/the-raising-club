@@ -68,6 +68,7 @@ export default async function LocaleLayout({
   let role: string | null = null;
   let unreadCount = 0;
   let onboardingIncomplete = false;
+  let canAuthorCourses = false;
   if (user) {
     const { data } = await supabase
       .from("profiles")
@@ -80,6 +81,17 @@ export default async function LocaleLayout({
       // Registered but hasn't finished onboarding → nudge them (register-first).
       onboardingIncomplete =
         !!role && role !== "admin" && !!data.registered_at && !data.onboarding_completed_at;
+    }
+    // Org owners/admins of an org enabled for course authoring get a sidebar entry.
+    if (role === "organization") {
+      const { count: authorOrgs } = await supabase
+        .from("organization_members")
+        .select("org_id, organizations!inner ( can_author_courses )", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .in("member_role", ["owner", "admin"])
+        .eq("organizations.can_author_courses", true);
+      canAuthorCourses = (authorOrgs ?? 0) > 0;
     }
     // Unread badge for the sidebar bell (cheap count; RLS scopes it to this user).
     const { count } = await supabase
@@ -104,7 +116,7 @@ export default async function LocaleLayout({
           {isBetaLocked() && !role && <BetaBanner />}
           {showOnboardingBanner && <OnboardingBanner />}
           <ErrorBoundary>
-            <AppFrame role={role} expanded={expanded} unreadCount={unreadCount}>
+            <AppFrame role={role} expanded={expanded} unreadCount={unreadCount} canAuthorCourses={canAuthorCourses}>
               {children}
             </AppFrame>
           </ErrorBoundary>

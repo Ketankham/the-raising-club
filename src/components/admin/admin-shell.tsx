@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AlertTriangle, Bell, BookOpen, Briefcase, Calendar, CreditCard, LogOut, Menu, ShieldCheck, Tag, Users, X } from "lucide-react";
+import { AlertTriangle, Bell, BookOpen, ClipboardCheck, Briefcase, Calendar, CreditCard, LogOut, Menu, ShieldCheck, Tag, Users, X } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { signOut } from "@/lib/auth";
 
@@ -30,6 +30,7 @@ export function AdminShell({
   if (isAdmin) items.push({ label: "Users", href: "/admin", icon: Users });
   items.push({ label: "Events", href: "/manage/events", icon: Calendar });
   if (isAdmin) items.push({ label: "Courses", href: "/admin/courses", icon: BookOpen });
+  if (isAdmin) items.push({ label: "Course reviews", href: "/admin/courses/review", icon: ClipboardCheck });
   if (isAdmin) items.push({ label: "Plans", href: "/admin/plans", icon: Tag });
   if (isAdmin) items.push({ label: "Marketplace", href: "/admin/marketplace", icon: Briefcase });
   if (isAdmin) items.push({ label: "Verifications", href: "/admin/verifications", icon: ShieldCheck });
@@ -37,8 +38,11 @@ export function AdminShell({
   if (isAdmin) items.push({ label: "Notifications", href: "/admin/notifications", icon: Bell });
   if (isAdmin) items.push({ label: "Payments", href: "/admin/settings/payments", icon: CreditCard });
 
-  const active = (href: string) =>
-    href === "/admin" ? pathname === "/admin" : pathname.startsWith(href);
+  // Longest matching item wins, so /admin/courses/review doesn't also light up Courses.
+  const best = items
+    .filter((i) => (i.href === "/admin" ? pathname.endsWith("/admin") : pathname.includes(i.href)))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+  const active = (href: string) => best?.href === href;
 
   const SidebarBody = (
     <div className="flex h-full flex-col bg-[#f3ebdd] p-4">

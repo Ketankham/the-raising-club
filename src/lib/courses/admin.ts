@@ -5,6 +5,7 @@ import type {
   CourseEditorInput,
   CourseTaxonomy,
   BundleInput,
+  CourseReviewMeta,
 } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -59,30 +60,50 @@ export interface ManagedCourseRow {
   slug: string;
   title: string;
   status: string;
+  orgId: string | null;
+  hostName: string | null;
+  audience: string;
+  reviewStatus: string;
+  reviewNote: string | null;
+  submittedAt: string | null;
   isFeatured: boolean;
   chapterCount: number;
   moduleCount: number;
   enrollmentCount: number;
 }
 
-/** Courses the current admin manages (admins see all). */
-export async function listManagedCourses(): Promise<ManagedCourseRow[]> {
+/** Courses the caller manages. Admins see all; pass `orgIds` to scope the
+ *  list to those organizations' courses (org authors), or `pendingOnly` for
+ *  the admin review queue. */
+export async function listManagedCourses(
+  opts: { orgIds?: string[]; pendingOnly?: boolean } = {},
+): Promise<ManagedCourseRow[]> {
   const supabase = await createClient();
-  const { data } = await supabase
+  let q = supabase
     .from("courses")
     .select(
-      `id, slug, title, status, is_featured,
+      `id, slug, title, status, is_featured, org_id, host_name, audience, review_status, review_note, submitted_at,
        course_chapters ( id ),
        course_modules ( id ),
        course_enrollments ( id )`,
-    )
-    .order("created_at", { ascending: false });
+    );
+  if (opts.orgIds) q = q.in("org_id", opts.orgIds.length ? opts.orgIds : ["00000000-0000-0000-0000-000000000000"]);
+  if (opts.pendingOnly) q = q.eq("review_status", "pending");
+  const { data } = await (opts.pendingOnly
+    ? q.order("submitted_at", { ascending: true })
+    : q.order("created_at", { ascending: false }));
 
   return (data ?? []).map((c: any): ManagedCourseRow => ({
     id: c.id,
     slug: c.slug,
     title: c.title,
     status: c.status,
+    orgId: c.org_id ?? null,
+    hostName: c.host_name ?? null,
+    audience: c.audience ?? "public",
+    reviewStatus: c.review_status ?? "none",
+    reviewNote: c.review_note ?? null,
+    submittedAt: c.submitted_at ?? null,
     isFeatured: c.is_featured,
     chapterCount: (c.course_chapters ?? []).length,
     moduleCount: (c.course_modules ?? []).length,
@@ -232,6 +253,7 @@ export async function getCourseForEdit(id: string): Promise<CourseEditorInput | 
     ageMinMonths: c.age_min_months ?? null,
     ageMaxMonths: c.age_max_months ?? null,
     isFree: c.is_free ?? true,
+    audience: c.audience === "org_members" ? "org_members" : "public",
     priceCents: c.price_cents ?? 0,
     compareAtPriceCents: c.compare_at_price_cents ?? null,
     estimatedLearningMinutes: c.estimated_learning_minutes ?? null,
@@ -309,4 +331,24 @@ export async function listCoursesForBundlePicker(): Promise<{ id: string; title:
     .select("id, title")
     .order("title");
   return (data ?? []).map((c: any) => ({ id: c.id, title: c.title }));
+}
+
+
+/** Review/ownership context for the editor header (RLS: managers only). */
+export async function getCourseReviewMeta(id: string): Promise<CourseReviewMeta | null> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("courses")
+    .select("slug, org_id, host_name, review_status, review_note, submitted_at")
+    .eq("id", id)
+    .maybeSingle();
+  if (!data) return null;
+  return {
+    orgId: data.org_id ?? null,
+    orgName: data.host_name ?? null,
+    reviewStatus: (data.review_status ?? "none") as CourseReviewMeta["reviewStatus"],
+    reviewNote: data.review_note ?? null,
+    submittedAt: data.submitted_at ?? null,
+    slug: data.slug,
+  };
 }

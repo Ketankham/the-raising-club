@@ -20,8 +20,13 @@ for f in $(ls supabase/migrations/*.sql | sort); do
   $P -d "$DB" -f "$f" >/dev/null 2>/tmp/trc_mig_err.txt || { echo "MIGRATION FAILED: $f"; cat /tmp/trc_mig_err.txt; exit 1; }
 done
 echo "✓ all migrations applied"
-# Idempotency: the hardening migration must be safely re-runnable.
-$P -d "$DB" -f supabase/migrations/0048_security_hardening.sql >/dev/null 2>&1 && echo "✓ 0048 re-run is idempotent"
+# Idempotency: re-run the hardening migration AND everything after it, in
+# order (re-running one alone would roll later redefinitions back).
+for f in $(ls supabase/migrations/*.sql | sort); do
+  [[ "$(basename "$f")" < "0048" ]] && continue
+  $P -d "$DB" -f "$f" >/dev/null 2>&1 || { echo "RE-RUN FAILED (not idempotent): $f"; exit 1; }
+done
+echo "✓ 0048+ re-run cleanly (idempotent)"
 $P -d "$DB" -f supabase/tests/01_seed.sql >/dev/null
 
 out=$(psql -d "$DB" -f supabase/tests/02_rls_tests.sql 2>&1 | sed '/^\s*$/d')

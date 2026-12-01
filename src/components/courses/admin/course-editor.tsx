@@ -18,7 +18,7 @@ import {
   Check,
 } from "lucide-react";
 import { RichTextEditor } from "./rich-text-editor";
-import { saveCourseStructure } from "@/lib/courses/admin-actions";
+import { saveCourseStructure, submitCourseForReview, withdrawCourseSubmission } from "@/lib/courses/admin-actions";
 import { AgeInput } from "@/components/ui/age-input";
 import {
   CARE_TYPE_LABELS,
@@ -33,6 +33,7 @@ import {
   type CourseResourceKind,
   type CourseCareType,
   type CourseVideoProvider,
+  type CourseReviewMeta,
 } from "@/lib/courses/types";
 
 const uid = () => crypto.randomUUID();
@@ -96,8 +97,23 @@ const TABS: { id: TabId; label: string; icon: typeof BookOpen }[] = [
 ];
 
 // ---------------------------------------------------------------------------
-export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput; taxonomy: CourseTaxonomy }) {
+export function CourseEditor({
+  initial,
+  taxonomy,
+  mode = "admin",
+  review = null,
+}: {
+  initial: CourseEditorInput;
+  taxonomy: CourseTaxonomy;
+  /** "org": an organization author — no pricing/featuring, admins publish. */
+  mode?: "admin" | "org";
+  /** Ownership + review state (org courses). */
+  review?: CourseReviewMeta | null;
+}) {
   const router = useRouter();
+  const isOrgMode = mode === "org";
+  const isOrgCourse = !!review?.orgId;
+  const isLive = initial.status === "published";
   const [course, setCourse] = useState<CourseEditorInput>(initial);
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -144,6 +160,32 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
       }
     });
 
+  // Org authors: save first so reviewers see the latest version, then submit.
+  const submitForReview = () =>
+    start(async () => {
+      setMsg(null);
+      const saved = await saveCourseStructure(course);
+      if (!saved.ok) {
+        setMsg({ kind: "err", text: saved.message ?? `Could not save (${saved.reason}).` });
+        return;
+      }
+      const res = await submitCourseForReview(course.id);
+      setMsg(res.ok ? { kind: "ok", text: "Submitted for review." } : { kind: "err", text: res.message });
+      router.refresh();
+    });
+
+  const withdraw = () =>
+    start(async () => {
+      setMsg(null);
+      const res = await withdrawCourseSubmission(course.id);
+      setMsg(res.ok ? { kind: "ok", text: "Submission withdrawn." } : { kind: "err", text: res.message });
+      router.refresh();
+    });
+
+  const reviewStatus = review?.reviewStatus ?? "none";
+  const canSubmit = isOrgMode && reviewStatus !== "pending" && !(isLive && reviewStatus === "approved");
+  const canWithdraw = isOrgMode && reviewStatus === "pending" && !isLive;
+
   const tabIndex = TABS.findIndex((t) => t.id === tab);
   const nextTab = TABS[tabIndex + 1];
   const prevTab = TABS[tabIndex - 1];
@@ -152,6 +194,9 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
 
   return (
     <div className="pb-28">
+      {/* REVIEW STATUS (org courses) ------------------------------------------ */}
+      {isOrgCourse && <ReviewBanner review={review!} isLive={isLive} isOrgMode={isOrgMode} />}
+
       {/* STEP TABS ---------------------------------------------------------- */}
       <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {TABS.map((t, i) => {
@@ -238,11 +283,25 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
                   <input className={inputCls} value={course.mode} onChange={(e) => patch({ mode: e.target.value })} />
                 </Labeled>
               </div>
+              {isOrgCourse && (
+                <Labeled label="Who can take this course" hint="Members-only courses never appear in the public catalog.">
+                  <select
+                    className={inputCls}
+                    value={course.audience}
+                    onChange={(e) => patch({ audience: e.target.value as CourseEditorInput["audience"] })}
+                  >
+                    <option value="public">Everyone — list it in the public course catalog</option>
+                    <option value="org_members">Only members of {review?.orgName ?? "your organization"}</option>
+                  </select>
+                </Labeled>
+              )}
               <div className="flex flex-wrap items-center gap-5 pt-1">
+                {!isOrgMode && (
                 <label className="flex items-center gap-2 text-sm font-medium text-ink">
                   <input type="checkbox" checked={course.isFree} onChange={(e) => patch({ isFree: e.target.checked })} /> Free course
                 </label>
-                {!course.isFree && (
+                )}
+                {!isOrgMode && !course.isFree && (
                   <>
                     <Labeled label="Price (cents)">
                       <input type="number" min={0} className={inputCls} value={course.priceCents} onChange={(e) => patch({ priceCents: Number(e.target.value) })} />
@@ -252,9 +311,11 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
                     </Labeled>
                   </>
                 )}
+                {!isOrgMode && (
                 <label className="flex items-center gap-2 text-sm font-medium text-ink">
                   <input type="checkbox" checked={course.isFeatured} onChange={(e) => patch({ isFeatured: e.target.checked })} /> Featured
                 </label>
+                )}
                 <label className="flex items-center gap-2 text-sm font-medium text-ink">
                   <input type="checkbox" checked={course.skipToCertEnabled} onChange={(e) => patch({ skipToCertEnabled: e.target.checked })} /> Allow “skip to certification”
                 </label>
@@ -403,9 +464,14 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/95 backdrop-blur lg:pl-60">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <select className={`${inputCls} w-auto`} value={course.status} onChange={(e) => patch({ status: e.target.value as CourseEditorInput["status"] })}>
-              <option value="draft">Draft</option>
-              <option value="published">Published</option>
+            <select
+              aria-label="Course status"
+              className={`${inputCls} w-auto`}
+              value={course.status}
+              onChange={(e) => patch({ status: e.target.value as CourseEditorInput["status"] })}
+            >
+              <option value="draft">{isOrgMode && isLive ? "Unpublish (draft)" : "Draft"}</option>
+              {(!isOrgMode || isLive) && <option value="published">{isOrgMode ? "Live" : "Published"}</option>}
               <option value="archived">Archived</option>
             </select>
             {msg && <span className={`hidden text-sm font-medium sm:inline ${msg.kind === "ok" ? "text-[#7ba84f]" : "text-red-600"}`}>{msg.text}</span>}
@@ -421,9 +487,26 @@ export function CourseEditor({ initial, taxonomy }: { initial: CourseEditorInput
                 Next <ArrowRight size={15} />
               </button>
             )}
-            <button type="button" onClick={() => save()} disabled={pending} className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
-              <Save size={16} /> {pending ? "Saving…" : "Save course"}
+            {canWithdraw && (
+              <button type="button" onClick={withdraw} disabled={pending} className="rounded-full border border-ink/15 px-4 py-2.5 text-sm font-semibold text-ink-soft hover:text-ink disabled:opacity-60">
+                Withdraw
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => save()}
+              disabled={pending}
+              className={`inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold disabled:opacity-60 ${
+                canSubmit ? "border border-ink/15 text-ink hover:bg-cream" : "bg-primary text-white hover:bg-primary/90"
+              }`}
+            >
+              <Save size={16} /> {pending ? "Saving…" : isOrgMode ? "Save" : "Save course"}
             </button>
+            {canSubmit && (
+              <button type="button" onClick={submitForReview} disabled={pending} className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+                <Check size={16} /> Submit for review
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -609,5 +692,38 @@ function QuizBuilder({ quiz, onChange }: { quiz: CourseEditorInput["quiz"]; onCh
         </div>
       )}
     </Panel>
+  );
+}
+
+/** Where an org course stands in review, in plain words. */
+function ReviewBanner({ review, isLive, isOrgMode }: { review: CourseReviewMeta; isLive: boolean; isOrgMode: boolean }) {
+  const by = review.orgName ? ` · ${review.orgName}` : "";
+  let tone = "bg-lavender";
+  let title = "Draft";
+  let body = isOrgMode
+    ? "Build your course, then submit it. Our team reviews every course before it goes live."
+    : "Not submitted yet.";
+  if (review.reviewStatus === "pending") {
+    tone = "bg-yellow/60";
+    title = isLive ? "Live — latest edits waiting for review" : "Waiting for review";
+    body = isLive
+      ? "Learners still see the course. Our team will look at your latest changes."
+      : "Our team will review it soon. You can withdraw it to keep editing.";
+  } else if (review.reviewStatus === "changes_requested") {
+    tone = "bg-pink";
+    title = "Changes requested";
+    body = review.reviewNote ?? "An admin asked for changes.";
+  } else if (isLive) {
+    tone = "bg-sage";
+    title = "Live";
+    body = isOrgMode
+      ? "Saving changes to a live course sends it back for a quick review. It stays live meanwhile."
+      : "Approved and published.";
+  }
+  return (
+    <div role="status" className={`mb-5 rounded-2xl ${tone} px-5 py-4`}>
+      <p className="text-sm font-semibold text-ink">{title}<span className="font-normal text-ink-soft">{by}</span></p>
+      <p className="mt-0.5 whitespace-pre-line text-sm text-ink-soft">{body}</p>
+    </div>
   );
 }

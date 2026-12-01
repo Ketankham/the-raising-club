@@ -201,6 +201,7 @@ $$;
 --    Only the service role (Authenticate webhook / admin actions) writes now.
 -- ===========================================================================
 drop policy if exists verifications_own on verifications;
+drop policy if exists verifications_own_read on verifications;
 create policy verifications_own_read on verifications
   for select using (auth.uid() = user_id);
 
@@ -291,6 +292,7 @@ create trigger cg_skill_protect_proof
 --    caregiver may only publish/decline theirs.
 -- ===========================================================================
 drop policy if exists reviews_own on caregiver_reviews;
+drop policy if exists reviews_own_update on caregiver_reviews;
 create policy reviews_own_update on caregiver_reviews
   for update using (auth.uid() = caregiver_user_id) with check (auth.uid() = caregiver_user_id);
 
@@ -788,8 +790,10 @@ create trigger event_messages_protect
 --     Participants are created only by get_or_create_direct_conversation().
 -- ===========================================================================
 drop policy if exists conv_participants_self on conversation_participants;
+drop policy if exists conv_participants_self_update on conversation_participants;
 create policy conv_participants_self_update on conversation_participants
   for update using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists conv_participants_self_delete on conversation_participants;
 create policy conv_participants_self_delete on conversation_participants
   for delete using (user_id = auth.uid());
 
@@ -867,15 +871,19 @@ returns uuid language sql stable security definer set search_path = public as $$
 $$;
 
 drop policy if exists hm_self on household_members;
+drop policy if exists hm_self_read on household_members;
 create policy hm_self_read on household_members
   for select using (user_id = auth.uid());
 
 drop policy if exists hm_owner_write on household_members;
+drop policy if exists hm_owner_update on household_members;
 create policy hm_owner_update on household_members
   for update using (is_household_owner(household_id) or is_admin())
   with check (is_household_owner(household_id) or is_admin());
+drop policy if exists hm_owner_delete on household_members;
 create policy hm_owner_delete on household_members
   for delete using (is_household_owner(household_id) or is_admin());
+drop policy if exists hm_owner_self_insert on household_members;
 create policy hm_owner_self_insert on household_members
   for insert with check (
     is_admin()
@@ -895,10 +903,13 @@ $$;
 -- Organization members: org admins can manage existing rows but no longer
 -- insert arbitrary users (staff join via accept_staff_invitation()).
 drop policy if exists orgmembers_admin_write on organization_members;
+drop policy if exists orgmembers_admin_update on organization_members;
 create policy orgmembers_admin_update on organization_members
   for update using (is_org_admin(org_id) or is_admin()) with check (is_org_admin(org_id) or is_admin());
+drop policy if exists orgmembers_admin_delete on organization_members;
 create policy orgmembers_admin_delete on organization_members
   for delete using (is_org_admin(org_id) or is_admin());
+drop policy if exists orgmembers_platform_admin_insert on organization_members;
 create policy orgmembers_platform_admin_insert on organization_members
   for insert with check (is_admin());
 
@@ -1049,6 +1060,7 @@ grant  execute on function get_or_create_direct_conversation(uuid, text, uuid) t
 -- ===========================================================================
 -- Error log: no spoofed user ids; bounded size.
 drop policy if exists "insert_open" on user_error_logs;
+drop policy if exists "insert_own" on user_error_logs;
 create policy "insert_own" on user_error_logs
   for insert with check (user_id is null or user_id = auth.uid());
 

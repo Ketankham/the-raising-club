@@ -1,11 +1,12 @@
 import Link from "next/link";
-import { BookPlus, Star, Layers } from "lucide-react";
+import { BookPlus, Star, Layers, ClipboardCheck } from "lucide-react";
 import { requireAdmin } from "@/lib/guards";
 import { listManagedCourses } from "@/lib/courses/admin";
 
 export default async function AdminCoursesPage() {
   await requireAdmin();
   const courses = await listManagedCourses();
+  const pendingReviews = courses.filter((c) => c.reviewStatus === "pending").length;
 
   return (
     <div>
@@ -15,6 +16,15 @@ export default async function AdminCoursesPage() {
           <p className="text-sm text-ink-soft">Create and manage learning content.</p>
         </div>
         <div className="flex items-center gap-2">
+          <Link
+            href="/admin/courses/review"
+            className="inline-flex items-center gap-2 rounded-full border border-ink/15 px-4 py-2.5 text-sm font-semibold text-ink-soft hover:text-ink"
+          >
+            <ClipboardCheck size={16} /> Reviews
+            {pendingReviews > 0 && (
+              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-xs font-bold text-white">{pendingReviews}</span>
+            )}
+          </Link>
           <Link
             href="/admin/courses/bundles"
             className="inline-flex items-center gap-2 rounded-full border border-ink/15 px-4 py-2.5 text-sm font-semibold text-ink-soft hover:text-ink"
@@ -56,6 +66,13 @@ export default async function AdminCoursesPage() {
                       {c.isFeatured && <Star size={13} className="fill-yellow text-yellow" />}
                       {c.title}
                     </span>
+                    {c.hostName && (
+                      <span className="mt-0.5 block text-xs text-ink-soft">
+                        {c.hostName}
+                        {c.audience === "org_members" ? " · members only" : ""}
+                        {c.reviewStatus === "pending" ? " · in review" : c.reviewStatus === "changes_requested" ? " · changes requested" : ""}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className="rounded-full bg-lavender px-2.5 py-0.5 text-xs font-semibold text-ink">{c.status}</span>

@@ -21,6 +21,14 @@ export function CourseIntro({ course, signedIn }: { course: LearnerCourse; signe
           ) : null}
 
           <h1 className="mt-6 font-display text-3xl font-bold text-ink lg:text-4xl">{course.title}</h1>
+          {(course.hostName || course.membersOnly) && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-soft">
+              {course.hostName && <span>Offered by <span className="font-semibold text-ink">{course.hostName}</span></span>}
+              {course.membersOnly && (
+                <span className="rounded-full bg-lavender px-2.5 py-0.5 text-xs font-semibold text-ink">Members only</span>
+              )}
+            </p>
+          )}
           {course.subtitle && <p className="mt-2 text-lg text-ink-soft">{course.subtitle}</p>}
           {course.description && <p className="mt-4 whitespace-pre-line text-ink-soft">{course.description}</p>}
 

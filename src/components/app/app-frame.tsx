@@ -18,11 +18,12 @@ const SIDEBAR_ROLES: SidebarRole[] = ["parent", "caregiver", "organization"];
  * admins, and auth/onboarding flows render without it.
  */
 export function AppFrame({
-  role, expanded, unreadCount, children,
+  role, expanded, unreadCount, canAuthorCourses = false, children,
 }: {
   role: string | null;
   expanded: boolean;
   unreadCount: number;
+  canAuthorCourses?: boolean;
   children: ReactNode;
 }) {
   // Locale-free path so route checks work on /es/... too.
@@ -36,7 +37,7 @@ export function AppFrame({
 
   return (
     <div className="flex min-h-screen w-full">
-      <AppSidebar role={role as SidebarRole} defaultExpanded={expanded} unreadCount={unreadCount} />
+      <AppSidebar role={role as SidebarRole} defaultExpanded={expanded} unreadCount={unreadCount} canAuthorCourses={canAuthorCourses} />
       <div className="flex min-w-0 flex-1 flex-col">{children}</div>
     </div>
   );
