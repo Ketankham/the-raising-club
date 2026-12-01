@@ -103,6 +103,11 @@ async function grantOrgCourseSeats(
 
   if (!memberships?.length) return;
 
+  // Team seats are for The Raising Club's own courses only. A partner org's
+  // paid course is sold per learner (its revenue is shared with that org).
+  const { data: course } = await admin.from("courses").select("org_id").eq("id", courseId).maybeSingle();
+  if ((course as { org_id: string | null } | null)?.org_id) return;
+
   const orgIds = memberships.map((m: { org_id: string }) => m.org_id);
 
   const { data: peers } = await admin

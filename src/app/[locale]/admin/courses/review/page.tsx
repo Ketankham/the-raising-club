@@ -4,6 +4,10 @@ import { requireAdmin } from "@/lib/guards";
 import { listManagedCourses } from "@/lib/courses/admin";
 import { ReviewActions } from "@/components/courses/admin/review-actions";
 
+function formatUsd(cents: number) {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
 function when(s: string | null) {
   return s ? new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—";
 }
@@ -38,7 +42,13 @@ export default async function CourseReviewPage() {
                   <p className="mt-0.5 text-sm text-ink-soft">
                     {c.hostName ?? "Organization"} · submitted {when(c.submittedAt)} ·{" "}
                     {c.status === "published" ? "edits to a live course" : "new course"} ·{" "}
-                    {c.audience === "org_members" ? "members only" : "public catalog"} · {c.moduleCount} modules
+                    {c.audience === "org_members" ? "members only" : "public catalog"} · {c.moduleCount} modules ·{" "}
+                    {c.isFree ? "free" : formatUsd(c.priceCents)}
+                    {c.proposedIsFree != null && (
+                      <span className="font-semibold text-ink">
+                        {" "}→ price change to {c.proposedIsFree ? "free" : formatUsd(c.proposedPriceCents ?? 0)}
+                      </span>
+                    )}
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-3 text-sm font-semibold">

@@ -200,8 +200,12 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
       !auth.isAdmin && input.status === "published" && (current as any).status !== "published"
         ? ((current as any).status as typeof input.status)
         : input.status;
-    const isFree = auth.isAdmin ? input.isFree : true;
     const audience = isOrgCourse ? input.audience : "public";
+    // Members-only courses are always free; org prices are USD $5-$500 (0052).
+    const isFree = audience === "org_members" ? true : input.isFree;
+    if (isOrgCourse && !isFree && (input.priceCents < 500 || input.priceCents > 50000)) {
+      return { ok: false, reason: "error", message: "Set a price between $5 and $500, or make the course free." };
+    }
 
     // 1) Course basics.
     const { data: updated, error: courseErr } = await supabase
@@ -551,7 +555,7 @@ export async function approveCourse(courseId: string): Promise<ReviewActionResul
   const { supabase } = auth;
   const { data: c } = await supabase
     .from("courses")
-    .select("title, slug, published_at, submitted_by, created_by, review_status")
+    .select("title, slug, published_at, submitted_by, created_by, review_status, proposed_is_free, proposed_price_cents, proposed_compare_at_price_cents")
     .eq("id", courseId)
     .maybeSingle();
   if (!c) return fail("Course not found.");
@@ -567,6 +571,17 @@ export async function approveCourse(courseId: string): Promise<ReviewActionResul
       reviewed_at: now,
       reviewed_by: auth.userId,
       published_at: (c as any).published_at ?? now,
+      // An approved price change on a live course takes effect now.
+      ...((c as any).proposed_is_free != null
+        ? {
+            is_free: (c as any).proposed_is_free,
+            price_cents: (c as any).proposed_is_free ? 0 : (c as any).proposed_price_cents,
+            compare_at_price_cents: (c as any).proposed_is_free ? null : (c as any).proposed_compare_at_price_cents,
+            proposed_is_free: null,
+            proposed_price_cents: null,
+            proposed_compare_at_price_cents: null,
+          }
+        : {}),
     })
     .eq("id", courseId);
   if (error) return fail("Could not approve. Please try again.");

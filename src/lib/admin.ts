@@ -151,7 +151,22 @@ export interface AdminUserDetail {
   planKey: string | null;
   planInterval: "monthly" | "annual";
   parent: { childTerm: string | null; intents: string[] } | null;
-  organization: { id: string; name: string; about: string | null; canAuthorCourses: boolean } | null;
+  organization: {
+    id: string;
+    name: string;
+    about: string | null;
+    canAuthorCourses: boolean;
+    commissionPct: number;
+    agreementAccepted: boolean;
+    latestAcceptance: {
+      version: string;
+      commissionPct: number;
+      acceptedAt: string;
+      acceptedByName: string | null;
+      acceptedByEmail: string | null;
+      ipAddress: string | null;
+    } | null;
+  } | null;
 }
 
 /**
@@ -177,12 +192,39 @@ export async function getAdminUserDetail(userId: string): Promise<AdminUserDetai
   } else if (p.role === "organization") {
     const { data } = await supabase
       .from("organizations")
-      .select("id, name, about, can_author_courses")
+      .select("id, name, about, can_author_courses, course_commission_pct")
       .eq("owner_user_id", userId)
       .maybeSingle();
-    organization = data
-      ? { id: data.id, name: data.name, about: data.about, canAuthorCourses: !!data.can_author_courses }
-      : null;
+    if (data) {
+      const [{ data: ok }, { data: acc }] = await Promise.all([
+        supabase.rpc("org_has_current_agreement", { target_org: data.id }),
+        supabase
+          .from("org_agreement_acceptances")
+          .select("version, commission_pct, accepted_at, accepted_by_name, accepted_by_email, ip_address")
+          .eq("org_id", data.id)
+          .order("accepted_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+      organization = {
+        id: data.id,
+        name: data.name,
+        about: data.about,
+        canAuthorCourses: !!data.can_author_courses,
+        commissionPct: Number(data.course_commission_pct ?? 20),
+        agreementAccepted: ok === true,
+        latestAcceptance: acc
+          ? {
+              version: acc.version,
+              commissionPct: Number(acc.commission_pct),
+              acceptedAt: acc.accepted_at,
+              acceptedByName: acc.accepted_by_name ?? null,
+              acceptedByEmail: acc.accepted_by_email ?? null,
+              ipAddress: acc.ip_address ?? null,
+            }
+          : null,
+      };
+    }
   }
 
   return {
