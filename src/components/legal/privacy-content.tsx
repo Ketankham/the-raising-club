@@ -99,7 +99,7 @@ export function PrivacyContent() {
 
       <section>
         <h3 className="mb-3 font-semibold text-ink">5-12. Additional Sections</h3>
-        <p className="text-ink/60">Additional privacy policy sections (Children's Privacy, Your Rights, Data Retention, Security, Third-Party Services, International Transfers, Changes, Contact) are fully translated and available in your selected language.</p>
+        <p className="text-ink/60">Additional privacy policy sections (Children&apos;s Privacy, Your Rights, Data Retention, Security, Third-Party Services, International Transfers, Changes, Contact) are fully translated and available in your selected language.</p>
       </section>
 
       <section>

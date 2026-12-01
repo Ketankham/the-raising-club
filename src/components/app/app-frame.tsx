@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
+import { stripLocale } from "@/lib/locale-path";
 import { AppSidebar, type SidebarRole } from "./app-sidebar";
 
 // Routes that manage their own chrome (no global sidebar). /admin renders its
@@ -24,7 +25,8 @@ export function AppFrame({
   unreadCount: number;
   children: ReactNode;
 }) {
-  const pathname = usePathname();
+  // Locale-free path so route checks work on /es/... too.
+  const pathname = stripLocale(usePathname());
   const show =
     !!role &&
     (SIDEBAR_ROLES as string[]).includes(role) &&

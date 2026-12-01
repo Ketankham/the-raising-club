@@ -1,5 +1,19 @@
-import { redirect } from "next/navigation";
+import { redirect as nextRedirect } from "next/navigation";
+import { getLocale } from "next-intl/server";
 import { createClient } from "@/lib/supabase/server";
+import { routing } from "@/i18n/routing";
+
+/** redirect() that keeps the current locale (default locale is unprefixed). */
+async function redirect(path: string): Promise<never> {
+  let prefix = "";
+  try {
+    const locale = await getLocale();
+    if (locale && locale !== routing.defaultLocale) prefix = `/${locale}`;
+  } catch {
+    // Outside a request with locale context — fall back to unprefixed.
+  }
+  return nextRedirect(`${prefix}${path}`);
+}
 
 /** Require a signed-in user with a profile (no onboarding check). */
 export async function requireUserProfile() {
@@ -7,15 +21,15 @@ export async function requireUserProfile() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) redirect("/sign-in");
+  if (!user) return redirect("/sign-in");
 
   const { data: profile } = await supabase
     .from("profiles")
     .select("*")
     .eq("id", user.id)
     .maybeSingle();
-  if (!profile) redirect("/sign-in");
-  if (profile.deactivated_at) redirect("/deactivated");
+  if (!profile) return redirect("/sign-in");
+  if (profile.deactivated_at) return redirect("/deactivated");
 
   return { supabase, user, profile };
 }
@@ -24,7 +38,7 @@ export async function requireUserProfile() {
 export async function requireOnboardedProfile() {
   const ctx = await requireUserProfile();
   if (ctx.profile.role !== "admin" && !ctx.profile.onboarding_completed_at) {
-    redirect("/onboarding/resume");
+    return redirect("/onboarding/resume");
   }
   return ctx;
 }
@@ -39,7 +53,7 @@ export async function requireOnboardedProfile() {
 export async function requireOnboardedForMarketplace() {
   const ctx = await requireUserProfile();
   if (ctx.profile.role !== "admin" && !ctx.profile.onboarding_completed_at) {
-    redirect("/complete-onboarding");
+    return redirect("/complete-onboarding");
   }
   return ctx;
 }
@@ -47,7 +61,7 @@ export async function requireOnboardedForMarketplace() {
 /** Require an admin. */
 export async function requireAdmin() {
   const ctx = await requireUserProfile();
-  if (ctx.profile.role !== "admin") redirect("/dashboard");
+  if (ctx.profile.role !== "admin") return redirect("/dashboard");
   return ctx;
 }
 
@@ -68,6 +82,6 @@ export async function requireEventManager() {
     .in("member_role", ["owner", "admin"])
     .eq("status", "active");
   const orgIds = (data ?? []).map((r: { org_id: string }) => r.org_id);
-  if (orgIds.length === 0) redirect("/dashboard");
+  if (orgIds.length === 0) return redirect("/dashboard");
   return { ...ctx, isAdmin: false as const, orgIds };
 }

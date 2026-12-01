@@ -1,27 +1,19 @@
 import { getRequestConfig } from 'next-intl/server';
 import { routing } from './routing';
-import { createClient } from '@/lib/supabase/server';
 
+/**
+ * The locale comes from the URL (via the proxy's next-intl routing), never
+ * from the profile. Previously a signed-in user's `profiles.locale` (which
+ * defaults to 'en' for every new — even anonymous — profile) overrode the URL,
+ * so Spanish visitors saw English text under /es URLs the moment a session
+ * existed. A user's saved preference is applied by setting the NEXT_LOCALE
+ * cookie at sign-in and when they switch language (see signInWithPassword /
+ * updateLocale), which the proxy uses to pick the URL locale.
+ */
 export default getRequestConfig(async ({ requestLocale }) => {
   let locale = await requestLocale;
 
-  // Signed-in user preference overrides URL/cookie/browser
-  try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('locale')
-        .eq('id', user.id)
-        .single();
-      if (profile?.locale) locale = profile.locale;
-    }
-  } catch {
-    // If Supabase is unavailable, continue with routing-detected locale
-  }
-
-  if (!locale || !routing.locales.includes(locale as any)) {
+  if (!locale || !routing.locales.includes(locale as (typeof routing.locales)[number])) {
     locale = routing.defaultLocale;
   }
 

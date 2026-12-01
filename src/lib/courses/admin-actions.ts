@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe/server";
 import { cancelCourseEnrollment } from "./refund";
+import { sanitizeRichHtml } from "@/lib/sanitize-html";
 import type { CourseEditorInput, BundleInput, SaveResult } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -31,10 +32,38 @@ export async function adminCancelCourseEnrollment(
   if (!admin) return { ok: false, message: "Refunds are not configured." };
   const resolved = await getStripe();
   const res = await cancelCourseEnrollment(admin, resolved?.stripe ?? null, enrollmentId);
-  if (!res.ok) return { ok: false, message: "Could not cancel (already cancelled?)." };
+  if (!res.ok) return { ok: false, message: res.message ?? "Could not cancel (already cancelled?)." };
 
   revalidatePath(`/admin/courses/${courseId}/enrollees`);
   return { ok: true, refunded: res.refunded, amountCents: res.amountCents };
+}
+
+/** Course/bundle authoring is platform-admin only. Server actions are public
+ *  POST endpoints, so this must be enforced here, not just by hiding the UI. */
+async function requireCourseAuthor(): Promise<
+  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; userId: string }
+  | { ok: false; result: SaveResult }
+> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, result: { ok: false, reason: "unauthenticated" } };
+  const { data: me } = await supabase
+    .from("profiles")
+    .select("role, deactivated_at")
+    .eq("id", user.id)
+    .maybeSingle();
+  if ((me as any)?.role !== "admin" || (me as any)?.deactivated_at) {
+    return { ok: false, result: { ok: false, reason: "forbidden" } };
+  }
+  return { ok: true, supabase, userId: user.id };
+}
+
+/** Keep the original publish date across edits; only stamp it on first publish. */
+function nextPublishedAt(status: string, current: string | null | undefined): string | null {
+  if (status !== "published") return null;
+  return current ?? new Date().toISOString();
 }
 
 function slugify(title: string, fallback: string): string {
@@ -72,11 +101,10 @@ async function syncRows(
 // Create : a minimal draft course, then redirect to the full editor.
 // ---------------------------------------------------------------------------
 export async function createCourse(title: string): Promise<SaveResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { ok: false, reason: "unauthenticated" };
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth.result;
+  const { supabase } = auth;
+  const user = { id: auth.userId };
 
   const slug = slugify(title, "course");
   const { data, error } = await supabase
@@ -97,15 +125,19 @@ export async function createCourse(title: string): Promise<SaveResult> {
 // Save the full course tree.
 // ---------------------------------------------------------------------------
 export async function saveCourseStructure(input: CourseEditorInput): Promise<SaveResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { ok: false, reason: "unauthenticated" };
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth.result;
+  const { supabase } = auth;
 
   const courseId = input.id;
 
   try {
+    const { data: current } = await supabase
+      .from("courses")
+      .select("published_at")
+      .eq("id", courseId)
+      .maybeSingle();
+
     // 1) Course basics.
     const { data: updated, error: courseErr } = await supabase
       .from("courses")
@@ -130,7 +162,7 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
         mode: input.mode || "Online · Self-paced",
         skip_to_cert_enabled: input.skipToCertEnabled,
         is_featured: input.isFeatured,
-        published_at: input.status === "published" ? new Date().toISOString() : null,
+        published_at: nextPublishedAt(input.status, (current as any)?.published_at),
       })
       .eq("id", courseId)
       .select("id, slug")
@@ -159,7 +191,8 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
           course_id: courseId,
           chapter_id: ch.id,
           title: m.title.trim() || "Untitled module",
-          body: m.body || null,
+          // Defence in depth: also sanitized at render time.
+          body: m.body ? sanitizeRichHtml(m.body) || null : null,
           video_provider: m.videoProvider,
           video_url: m.videoUrl || null,
           est_minutes: m.estMinutes,
@@ -214,7 +247,8 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
 
     // 3) Quiz.
     if (!input.quiz) {
-      await supabase.from("course_quizzes").delete().eq("course_id", courseId);
+      const { error: qDelErr } = await supabase.from("course_quizzes").delete().eq("course_id", courseId);
+      if (qDelErr) throw new Error(`course_quizzes: ${qDelErr.message}`);
     } else {
       const { data: quizRow, error: quizErr } = await supabase
         .from("course_quizzes")
@@ -261,7 +295,7 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
 
     // 4) Certificate config (one row per course).
     const cert = input.certificate;
-    await supabase.from("course_certificate_config").upsert(
+    const { error: certErr } = await supabase.from("course_certificate_config").upsert(
       {
         course_id: courseId,
         signer1_name: cert.signer1Name || null,
@@ -272,13 +306,16 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
       },
       { onConflict: "course_id" },
     );
+    if (certErr) throw new Error(`course_certificate_config: ${certErr.message}`);
 
     // 5) Skills (small set; replace wholesale — no learner data attached here).
-    await supabase.from("course_skills").delete().eq("course_id", courseId);
+    const { error: skDelErr } = await supabase.from("course_skills").delete().eq("course_id", courseId);
+    if (skDelErr) throw new Error(`course_skills: ${skDelErr.message}`);
     if (input.skillIds.length) {
-      await supabase.from("course_skills").insert(
+      const { error: skInsErr } = await supabase.from("course_skills").insert(
         input.skillIds.map((skill_id, i) => ({ course_id: courseId, skill_id, position: i })),
       );
+      if (skInsErr) throw new Error(`course_skills: ${skInsErr.message}`);
     }
 
     revalidatePath("/admin/courses");
@@ -291,7 +328,9 @@ export async function saveCourseStructure(input: CourseEditorInput): Promise<Sav
 }
 
 export async function deleteCourse(id: string): Promise<SaveResult> {
-  const supabase = await createClient();
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth.result;
+  const { supabase } = auth;
   const { error } = await supabase.from("courses").delete().eq("id", id);
   if (error) return { ok: false, reason: "error", message: error.message };
   revalidatePath("/admin/courses");
@@ -302,11 +341,20 @@ export async function deleteCourse(id: string): Promise<SaveResult> {
 // Bundles
 // ---------------------------------------------------------------------------
 export async function saveBundle(input: BundleInput): Promise<SaveResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { ok: false, reason: "unauthenticated" };
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth.result;
+  const { supabase } = auth;
+  const user = { id: auth.userId };
+
+  let currentPublishedAt: string | null = null;
+  if (input.id) {
+    const { data: cur } = await supabase
+      .from("course_bundles")
+      .select("published_at")
+      .eq("id", input.id)
+      .maybeSingle();
+    currentPublishedAt = (cur as any)?.published_at ?? null;
+  }
 
   const row = {
     title: input.title.trim() || "Untitled path",
@@ -318,7 +366,7 @@ export async function saveBundle(input: BundleInput): Promise<SaveResult> {
     price_cents: input.isFree ? 0 : input.priceCents,
     compare_at_price_cents: input.compareAtPriceCents,
     is_featured: input.isFeatured,
-    published_at: input.status === "published" ? new Date().toISOString() : null,
+    published_at: nextPublishedAt(input.status, currentPublishedAt),
   };
 
   let bundleId = input.id;
@@ -344,11 +392,16 @@ export async function saveBundle(input: BundleInput): Promise<SaveResult> {
     if (!data) return { ok: false, reason: "forbidden" };
   }
 
-  await supabase.from("course_bundle_items").delete().eq("bundle_id", bundleId);
+  const { error: itemsDelErr } = await supabase
+    .from("course_bundle_items")
+    .delete()
+    .eq("bundle_id", bundleId);
+  if (itemsDelErr) return { ok: false, reason: "error", message: itemsDelErr.message };
   if (input.courseIds.length) {
-    await supabase.from("course_bundle_items").insert(
+    const { error: itemsErr } = await supabase.from("course_bundle_items").insert(
       input.courseIds.map((course_id, i) => ({ bundle_id: bundleId, course_id, position: i })),
     );
+    if (itemsErr) return { ok: false, reason: "error", message: itemsErr.message };
   }
 
   revalidatePath("/admin/courses/bundles");
@@ -357,7 +410,9 @@ export async function saveBundle(input: BundleInput): Promise<SaveResult> {
 }
 
 export async function deleteBundle(id: string): Promise<SaveResult> {
-  const supabase = await createClient();
+  const auth = await requireCourseAuthor();
+  if (!auth.ok) return auth.result;
+  const { supabase } = auth;
   const { error } = await supabase.from("course_bundles").delete().eq("id", id);
   if (error) return { ok: false, reason: "error", message: error.message };
   revalidatePath("/admin/courses/bundles");

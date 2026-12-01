@@ -51,7 +51,7 @@ export default async function LocaleLayout({
   params: Promise<{ locale: string }>;
 }>) {
   const { locale } = await params;
-  if (!routing.locales.includes(locale as any)) {
+  if (!(routing.locales as readonly string[]).includes(locale)) {
     notFound();
   }
 
@@ -71,10 +71,11 @@ export default async function LocaleLayout({
   if (user) {
     const { data } = await supabase
       .from("profiles")
-      .select("role, registered_at, onboarding_completed_at")
+      .select("role, registered_at, onboarding_completed_at, deactivated_at")
       .eq("id", user.id)
       .maybeSingle();
-    if (data && (!user.is_anonymous || data.registered_at)) {
+    // Deactivated accounts get no app chrome (guards send them to /deactivated).
+    if (data && !data.deactivated_at && (!user.is_anonymous || data.registered_at)) {
       role = data.role ?? null;
       // Registered but hasn't finished onboarding → nudge them (register-first).
       onboardingIncomplete =
@@ -107,7 +108,8 @@ export default async function LocaleLayout({
               {children}
             </AppFrame>
           </ErrorBoundary>
-          <FeedbackWidget />
+          {/* The feedback API requires a signed-in, non-anonymous user. */}
+          {user && !user.is_anonymous && <FeedbackWidget />}
         </NextIntlClientProvider>
       </body>
     </html>

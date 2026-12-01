@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { getMyOrgMembership } from "@/lib/org-context";
 
 export interface TeamMember { userId: string; name: string | null; email: string | null; role: string; status: string }
 export interface PendingInvite { id: string; email: string; status: string; token: string; createdAt: string }
@@ -10,10 +11,15 @@ export interface TeamData {
   invites: PendingInvite[];
 }
 
-/** Team (members + pending invites) for the org owned by the current user. */
+/** Team (members + pending invites) for the current user's organization.
+ *  Pending invites are only visible to owners/admins (RLS). */
 export async function getTeamData(userId: string): Promise<TeamData | null> {
   const supabase = await createClient();
-  const { data: org } = await supabase.from("organizations").select("id, name").eq("owner_user_id", userId).maybeSingle();
+  // Resolve via active membership so invited staff/admins see their team too.
+  void userId;
+  const membership = await getMyOrgMembership(supabase);
+  if (!membership) return null;
+  const { data: org } = await supabase.from("organizations").select("id, name").eq("id", membership.orgId).maybeSingle();
   if (!org) return null;
 
   const [{ data: members }, { data: invites }] = await Promise.all([

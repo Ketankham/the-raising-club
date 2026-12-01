@@ -47,6 +47,7 @@ function mapRow(row: any, savedIds: Set<string>): EventListItem {
     isSaved: savedIds.has(row.id),
     hostName: row.host_name ?? null,
     hostType: row.host_type ?? null,
+    timezone: row.timezone ?? null,
   };
 }
 
@@ -118,13 +119,14 @@ export async function listEvents(filters: EventFilters = {}): Promise<EventListI
     .select(
       `id, slug, title, summary, hero_image_url, join_mode, style, participation_type,
        age_min_months, age_max_months, price_model, price_cents, currency, is_featured,
-       status, visibility, host_name, host_type,
+       status, visibility, host_name, host_type, timezone,
        event_sessions ( id, starts_at, ends_at ),
        event_locations ( kind, neighborhood, address, lat, lng )`,
     )
     .eq("status", "published")
     .eq("visibility", "public");
 
+  if (error) console.error("[events] listEvents failed:", error.message);
   if (error || !data) return [];
 
   // Saved-event ids for the current user (empty when signed out).
@@ -167,7 +169,7 @@ export async function getEventBySlug(slug: string): Promise<EventDetail | null> 
        child_capacity, agenda, status, visibility, host_name, host_type, org_id,
        organizations ( id, is_published ),
        event_sessions ( id, starts_at, ends_at ),
-       event_locations ( kind, neighborhood, address, lat, lng, arrival_notes, platform, join_url, join_instructions ),
+       event_locations ( kind, neighborhood, address, lat, lng, arrival_notes, platform ),
        event_instructors ( id, name, bio, avatar_url, role_label ),
        event_resources ( id, label, url, file_path, kind )`,
     )
@@ -198,6 +200,13 @@ export async function getEventBySlug(slug: string): Promise<EventDetail | null> 
   if (typeof count === "number") confirmedChildCount = count;
 
   const loc = (row.event_locations ?? [])[0];
+  // Join link/instructions are hidden from table reads (0048 §16); only
+  // managers and confirmed registrants get them.
+  let join: { joinUrl: string | null; joinInstructions: string | null } | null = null;
+  if (user) {
+    const { data: jd } = await supabase.rpc("event_join_details", { target_event: row.id });
+    if (jd) join = jd as { joinUrl: string | null; joinInstructions: string | null };
+  }
   const orgEmbed: any = (row as any).organizations;
   const org = Array.isArray(orgEmbed) ? orgEmbed[0] : orgEmbed;
 
@@ -242,8 +251,8 @@ export async function getEventBySlug(slug: string): Promise<EventDetail | null> 
           address: loc.address,
           arrivalNotes: loc.arrival_notes,
           platform: loc.platform,
-          joinUrl: loc.join_url,
-          joinInstructions: loc.join_instructions,
+          joinUrl: join?.joinUrl ?? null,
+          joinInstructions: join?.joinInstructions ?? null,
         }
       : null,
     instructors: (row.event_instructors ?? []).map((i: any) => ({

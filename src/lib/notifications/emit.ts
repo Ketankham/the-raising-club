@@ -1,4 +1,5 @@
-import { createClient } from "@/lib/supabase/server";
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 /**
  * The single entry point for raising a notification. Domain code (events,
@@ -18,7 +19,13 @@ export async function emitNotification(input: {
   link?: string | null;
 }): Promise<void> {
   try {
-    const supabase = await createClient();
+    // create_notification is service-role only (0048 §14): end users could
+    // otherwise send any notification (with any link) to any user.
+    const supabase = createAdminClient();
+    if (!supabase) {
+      console.error(`[notifications] emit skipped for ${input.typeKey}: service role not configured`);
+      return;
+    }
 
     // Coerce every var to a string for the {{token}} substitution.
     const vars: Record<string, string> = {};
@@ -30,7 +37,7 @@ export async function emitNotification(input: {
       p_user_id: input.userId,
       p_type_key: input.typeKey,
       p_vars: vars,
-      p_link: input.link ?? null,
+      p_link: input.link && input.link.startsWith("/") && !input.link.startsWith("//") ? input.link : null,
     });
 
     if (error) {

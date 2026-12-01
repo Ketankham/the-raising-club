@@ -60,6 +60,8 @@ export function VerificationStatusCard({
     : undefined;
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  // Latest allowed DOB (18+). Computed once — Date.now() can't run during render.
+  const [maxDob] = useState(() => new Date(Date.now() - 18 * 365.25 * 24 * 60 * 60 * 1000).toISOString().split("T")[0]);
   const [checking, setChecking] = useState(false);
   // DOB collection step — only shown on first verification attempt (when no code stored yet)
   const [showDobInput, setShowDobInput] = useState(false);
@@ -161,7 +163,7 @@ export function VerificationStatusCard({
             type="date"
             value={dob}
             onChange={(e) => setDob(e.target.value)}
-            max={new Date(Date.now() - 18 * 365.25 * 24 * 60 * 60 * 1000).toISOString().split("T")[0]}
+            max={maxDob}
             className="w-full rounded-lg border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-[#4f6b15]/30"
           />
         </div>

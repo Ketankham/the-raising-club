@@ -1,6 +1,7 @@
 import 'server-only';
 import { revalidatePath } from 'next/cache';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { setAuthBan } from '@/lib/supabase/auth-ban';
 import { emitNotification } from '@/lib/notifications/emit';
 import { getFullTestResult, triggerBackgroundChecks, enrollTCM } from './client';
 import type { AuthWebhookPayload, VerificationMetadata } from './types';
@@ -39,13 +40,27 @@ export async function handleAuthenticateWebhook(payload: AuthWebhookPayload): Pr
   }
 }
 
-async function resolveUserId(admin: AdminClient, userCode: string): Promise<string | null> {
-  const { data } = await admin
+/** Every caregiver row carrying this Authenticate user code. Normally exactly
+ *  one; more than one means a code was copied onto another profile. */
+async function resolveUserIds(admin: AdminClient, userCode: string): Promise<string[]> {
+  const { data, error } = await admin
     .from('caregiver_profiles')
     .select('user_id')
-    .eq('authenticate_user_code', userCode)
-    .single();
-  return data?.user_id ?? null;
+    .eq('authenticate_user_code', userCode);
+  if (error) throw new Error(`[authenticate webhook] resolve userCode failed: ${error.message}`);
+  return (data ?? []).map((r: { user_id: string }) => r.user_id);
+}
+
+/** For results that GRANT trust (verified identity / clean background), only act
+ *  when the code maps to exactly one user — never hand a result to a profile
+ *  that copied someone else's code. */
+async function resolveUserId(admin: AdminClient, userCode: string): Promise<string | null> {
+  const ids = await resolveUserIds(admin, userCode);
+  if (ids.length > 1) {
+    console.error('[authenticate webhook] userCode shared by multiple profiles — ignoring positive result', ids);
+    return null;
+  }
+  return ids[0] ?? null;
 }
 
 async function handleIdentityStatus(admin: AdminClient, payload: AuthWebhookPayload): Promise<void> {
@@ -88,76 +103,115 @@ async function handleIdentityStatus(admin: AdminClient, payload: AuthWebhookPayl
 }
 
 async function handleBackgroundCheckComplete(admin: AdminClient, payload: AuthWebhookPayload): Promise<void> {
-  const userId = await resolveUserId(admin, payload.userCode);
-  if (!userId) return;
-
   const result = payload.result ?? {};
   const hasRecords = !!(result.criminalRecordsFound || result.hasRecords || result.records_found);
-  const status = hasRecords ? 'failed' : 'verified';
-  const metadata: VerificationMetadata = {
-    rawStatus: payload.status,
-    rawResult: result,
-    ...(hasRecords ? { redFlag: true, redFlagType: 'criminal_record', detectedAt: new Date().toISOString() } : {}),
-  };
 
-  await admin.from('verifications').upsert(
-    { user_id: userId, type: 'background_check', status, provider: 'authenticate', reference: payload.userCode, metadata, admin_review_required: hasRecords, updated_at: new Date().toISOString() },
-    { onConflict: 'user_id,type' }
-  );
+  // Adverse results apply to every profile carrying the code; clean results
+  // only to a uniquely-matched profile.
+  const userIds = hasRecords
+    ? await resolveUserIds(admin, payload.userCode)
+    : [await resolveUserId(admin, payload.userCode)].filter((x): x is string => !!x);
+  if (!userIds.length) return;
+
+  for (const userId of userIds) {
+    // Never let a later "clean" criminal result overwrite an existing red flag
+    // (e.g. a sex-offender match) on the same background_check row.
+    const { data: existing } = await admin
+      .from('verifications')
+      .select('metadata')
+      .eq('user_id', userId)
+      .eq('type', 'background_check')
+      .maybeSingle();
+    const existingMeta = (existing?.metadata ?? {}) as VerificationMetadata;
+    if (!hasRecords && existingMeta.redFlag) {
+      console.warn('[authenticate webhook] clean criminal result ignored — red flag already on file', userId);
+      continue;
+    }
+
+    const status = hasRecords ? 'failed' : 'verified';
+    const metadata: VerificationMetadata = {
+      ...(hasRecords ? existingMeta : {}),
+      rawStatus: payload.status,
+      rawResult: result,
+      ...(hasRecords
+        ? {
+            redFlag: true,
+            redFlagType: existingMeta.redFlagType ?? 'criminal_record',
+            detectedAt: existingMeta.detectedAt ?? new Date().toISOString(),
+          }
+        : {}),
+    };
+
+    const { error: vErr } = await admin.from('verifications').upsert(
+      { user_id: userId, type: 'background_check', status, provider: 'authenticate', reference: payload.userCode, metadata, admin_review_required: hasRecords, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id,type' }
+    );
+    if (vErr) {
+      console.error('[authenticate webhook] background check upsert failed', userId, vErr.message);
+      continue;
+    }
+
+    if (!hasRecords) {
+      await emitNotification({ typeKey: 'caregiver.background_check_complete', userId });
+      // Both identity AND background check are now clean — enroll in TCM.
+      // Fire and forget; failure is non-fatal (can be enrolled manually later).
+      enrollTCM(payload.userCode).then((ok) => {
+        if (!ok) console.warn('[authenticate webhook] TCM enroll failed for', payload.userCode);
+      }).catch(() => {});
+    } else {
+      await notifyAdmins(admin, 'admin.verification_review_required', userId);
+    }
+  }
 
   revalidatePath('/profile');
   revalidatePath('/es/profile');
   revalidatePath('/admin/verifications');
   revalidatePath('/es/admin/verifications');
-
-  if (!hasRecords) {
-    await emitNotification({ typeKey: 'caregiver.background_check_complete', userId });
-    // Both identity AND background check are now clean — enroll in TCM.
-    // Fire and forget; failure is non-fatal (can be enrolled manually later).
-    enrollTCM(payload.userCode).then((ok) => {
-      if (!ok) console.warn('[authenticate webhook] TCM enroll failed for', payload.userCode);
-    }).catch(() => {});
-  } else {
-    await notifyAdmins(admin, 'admin.verification_review_required', userId);
-  }
 }
 
 async function handleSexOffenderUpdate(admin: AdminClient, payload: AuthWebhookPayload): Promise<void> {
-  const userId = await resolveUserId(admin, payload.userCode);
-  if (!userId) return;
+  // Adverse result: apply to EVERY profile carrying this code, so a duplicated
+  // code can't be used to shield the real subject from the red flag.
+  const userIds = await resolveUserIds(admin, payload.userCode);
+  if (!userIds.length) return;
 
   const result = payload.result ?? {};
   const isMatch = !!(result.match || result.found || result.offenderFound || result.sex_offender_found);
   if (!isMatch) return;
 
-  const metadata: VerificationMetadata = {
-    rawStatus: payload.status,
-    rawResult: result,
-    redFlag: true,
-    redFlagType: 'sex_offender',
-    detectedAt: new Date().toISOString(),
-  };
+  for (const userId of userIds) {
+    const metadata: VerificationMetadata = {
+      rawStatus: payload.status,
+      rawResult: result,
+      redFlag: true,
+      redFlagType: 'sex_offender',
+      detectedAt: new Date().toISOString(),
+    };
 
-  await admin.from('verifications').upsert(
-    { user_id: userId, type: 'background_check', status: 'failed', provider: 'authenticate', reference: payload.userCode, metadata, admin_review_required: true, updated_at: new Date().toISOString() },
-    { onConflict: 'user_id,type' }
-  );
+    const { error: vErr } = await admin.from('verifications').upsert(
+      { user_id: userId, type: 'background_check', status: 'failed', provider: 'authenticate', reference: payload.userCode, metadata, admin_review_required: true, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id,type' }
+    );
+    if (vErr) console.error('[authenticate webhook] red-flag upsert failed', userId, vErr.message);
 
-  // Immediately depublish and soft-deactivate
-  await admin.from('caregiver_profiles').update({ is_published: false }).eq('user_id', userId);
-  await admin.from('profiles').update({ deactivated_at: new Date().toISOString() }).eq('id', userId);
+    // Immediately depublish, soft-deactivate, and ban at the auth layer so any
+    // live session stops working (deactivated_at alone is only a page guard).
+    await admin.from('caregiver_profiles').update({ is_published: false }).eq('user_id', userId);
+    await admin.from('profiles').update({ deactivated_at: new Date().toISOString() }).eq('id', userId);
+    await setAuthBan(admin, userId, true);
+
+    await notifyAdmins(admin, 'admin.verification_red_flag', userId, {
+      flag_type: 'Sex offender registry match',
+      action_taken: 'immediately depublished and deactivated',
+    });
+
+    await notifyConnectedUsers(admin, userId);
+  }
 
   revalidatePath('/profile');
   revalidatePath('/es/profile');
   revalidatePath('/admin/verifications');
   revalidatePath('/es/admin/verifications');
-
-  await notifyAdmins(admin, 'admin.verification_red_flag', userId, {
-    flag_type: 'Sex offender registry match',
-    action_taken: 'immediately depublished and deactivated',
-  });
-
-  await notifyConnectedUsers(admin, userId);
 }
 
 async function handlePdfGenerated(admin: AdminClient, payload: AuthWebhookPayload): Promise<void> {

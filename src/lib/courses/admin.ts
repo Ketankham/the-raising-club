@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { fetchCourseContent } from "./content";
 import type {
   CourseEditorInput,
   CourseTaxonomy,
@@ -119,8 +120,8 @@ export async function getCourseForEdit(id: string): Promise<CourseEditorInput | 
        course_chapters (
          id, title, summary, position,
          course_modules (
-           id, chapter_id, title, body, video_provider, video_url, est_minutes, position,
-           course_module_resources ( id, label, kind, url, file_path, position ),
+           id, chapter_id, title, video_provider, est_minutes, position,
+           course_module_resources ( id, label, kind, position ),
            course_revision_questions (
              id, prompt, position,
              course_revision_options ( id, body, explanation, is_recommended, position )
@@ -139,6 +140,9 @@ export async function getCourseForEdit(id: string): Promise<CourseEditorInput | 
     .maybeSingle();
   if (!c) return null;
 
+  // Bodies + links come from the gated RPC (managers always pass).
+  const content = await fetchCourseContent(supabase, c.id);
+
   const cfg = (c.course_certificate_config ?? [])[0] ?? {};
   const quizRow = (c.course_quizzes ?? [])[0] ?? null;
 
@@ -156,9 +160,9 @@ export async function getCourseForEdit(id: string): Promise<CourseEditorInput | 
           return {
             id: m.id,
             title: m.title ?? "",
-            body: m.body ?? "",
+            body: content?.get(m.id)?.body ?? "",
             videoProvider: m.video_provider ?? null,
-            videoUrl: m.video_url ?? "",
+            videoUrl: content?.get(m.id)?.videoUrl ?? "",
             estMinutes: m.est_minutes ?? null,
             position: m.position ?? 0,
             resources: (m.course_module_resources ?? [])
@@ -167,8 +171,8 @@ export async function getCourseForEdit(id: string): Promise<CourseEditorInput | 
                 id: r.id,
                 label: r.label ?? "",
                 kind: r.kind ?? "link",
-                url: r.url ?? "",
-                filePath: r.file_path ?? null,
+                url: content?.get(m.id)?.resources.get(r.id)?.url ?? "",
+                filePath: content?.get(m.id)?.resources.get(r.id)?.filePath ?? null,
                 position: r.position ?? 0,
               })),
             revisionQuestion: rq

@@ -43,6 +43,8 @@ export interface EventListItem {
   nextSession: EventSession | null;
   location: EventLocationSummary | null;
   isSaved: boolean;
+  /** IANA zone the event is scheduled in (dates must render in it). */
+  timezone?: string | null;
   /** Organizer display name: org/company name, else the organizer's own name. */
   hostName: string | null;
   hostType: string | null;

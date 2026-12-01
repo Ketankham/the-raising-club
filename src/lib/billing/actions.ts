@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe/server";
 import { planByKey } from "@/lib/plans/queries";
 import { resolveBillingSubject } from "./subject";
@@ -54,7 +55,15 @@ export async function startSubscriptionCheckout(
       metadata: { userId: user.id },
     });
     customerId = customer.id;
-    await supabase.from("profiles").update({ stripe_customer_id: customerId }).eq("id", user.id);
+    // Service-role write: stripe_customer_id is not user-writable (0048), or a
+    // user could point their profile at someone else's customer/billing portal.
+    const admin = createAdminClient();
+    if (!admin) return { ok: false, error: "Billing is not configured." };
+    const { error: custErr } = await admin
+      .from("profiles")
+      .update({ stripe_customer_id: customerId })
+      .eq("id", user.id);
+    if (custErr) return { ok: false, error: "Could not start checkout. Please try again." };
   }
 
   const subject = await resolveBillingSubject(supabase, user.id, profile.role, {

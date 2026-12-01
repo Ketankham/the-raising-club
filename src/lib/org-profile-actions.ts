@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { getMyOrgMembership, canManageOrg } from "@/lib/org-context";
 
 type Result = { ok: true } | { ok: false; error: string };
 
@@ -11,8 +12,10 @@ async function myOrg() {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { supabase, orgId: null as string | null };
-  const { data: org } = await supabase.from("organizations").select("id").eq("owner_user_id", user.id).maybeSingle();
-  return { supabase, orgId: org?.id ?? null };
+  // Owners and org admins may edit the org profile; staff may not.
+  const membership = await getMyOrgMembership(supabase);
+  if (!membership || !canManageOrg(membership.memberRole)) return { supabase, orgId: null as string | null };
+  return { supabase, orgId: membership.orgId };
 }
 
 const done = (): Result => {

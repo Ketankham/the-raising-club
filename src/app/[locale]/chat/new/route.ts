@@ -20,8 +20,10 @@ export async function GET(req: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) {
-    const next = job ? `/chat/new?job=${job}` : `/chat/new?to=${to ?? ""}`;
-    return NextResponse.redirect(new URL(`/sign-in?next=${next}`, origin));
+    const next = job
+      ? `/chat/new?job=${encodeURIComponent(job)}`
+      : `/chat/new?to=${encodeURIComponent(to ?? "")}`;
+    return NextResponse.redirect(new URL(`/sign-in?next=${encodeURIComponent(next)}`, origin));
   }
 
   // Resolve a job's poster when invoked with ?job=.

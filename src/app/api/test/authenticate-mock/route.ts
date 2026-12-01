@@ -1,6 +1,9 @@
 import "server-only";
+import { createClient } from "@/lib/supabase/server";
 
-// This route is intentionally production-blocked.
+// Disabled unless ENABLE_AUTHENTICATE_MOCK=true on a NON-production deployment,
+// and even then only usable by a signed-in platform admin (it spends the real
+// AUTHENTICATE_API_KEY and fires webhooks for any userCode). Otherwise 404.
 // It calls Authenticate's mock endpoints to trigger a real webhook without
 // needing a physical ID document — useful for testing the full pipeline.
 //
@@ -21,15 +24,37 @@ const TEST_CODES = {
 
 const BASE = "https://api-v3.authenticating.com";
 
-export async function GET(request: Request) {
-  // Block on production
-  if (process.env.VERCEL_ENV === "production") {
-    return Response.json({ error: "Not available in production" }, { status: 403 });
+const notFound = () => new Response("Not found", { status: 404 });
+
+async function isPlatformAdmin(): Promise<boolean> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return false;
+    const { data: me } = await supabase
+      .from("profiles")
+      .select("role, deactivated_at")
+      .eq("id", user.id)
+      .maybeSingle();
+    return me?.role === "admin" && !me?.deactivated_at;
+  } catch {
+    return false;
   }
+}
+
+export async function GET(request: Request) {
+  // VERCEL_ENV (not NODE_ENV) distinguishes prod from preview/staging builds,
+  // which all run with NODE_ENV=production.
+  const enabled =
+    process.env.ENABLE_AUTHENTICATE_MOCK === "true" && process.env.VERCEL_ENV !== "production";
+  if (!enabled) return notFound();
+  if (!(await isPlatformAdmin())) return notFound();
 
   const apiKey = process.env.AUTHENTICATE_API_KEY;
   if (!apiKey) {
-    return Response.json({ error: "AUTHENTICATE_API_KEY not set" }, { status: 500 });
+    return Response.json({ error: "Not configured" }, { status: 500 });
   }
 
   const { searchParams } = new URL(request.url);

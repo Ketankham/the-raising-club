@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { stripLocale } from "@/lib/locale-path";
 import { useTranslations } from "next-intl";
 import {
   Home, Search, ClipboardList, Users, BookOpen, CalendarDays, MessageCircle,
@@ -64,7 +65,8 @@ export function AppSidebar({
   defaultExpanded: boolean;
   unreadCount: number;
 }) {
-  const pathname = usePathname();
+  // Locale-free path so route checks work on /es/... too.
+  const pathname = stripLocale(usePathname());
   const t = useTranslations("sidebar");
   const [expanded, setExpanded] = useState(defaultExpanded);
   const items = itemsFor(role, t);

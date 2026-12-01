@@ -24,6 +24,9 @@ function mapStatus(s: Stripe.Subscription.Status): string {
  * Upsert a user_plans row from a Stripe Subscription and refresh the entitlement
  * snapshot. Idempotent (keyed by stripe_subscription_id). Subject + plan come
  * from the subscription metadata stamped at checkout.
+ *
+ * Throws on database errors so the webhook returns 5xx and Stripe retries
+ * (returning normally would 200 and the update would be lost).
  */
 export async function syncSubscriptionFromStripe(
   admin: SupabaseClient,
@@ -60,10 +63,11 @@ export async function syncSubscriptionFromStripe(
 
   // Upsert on the unique stripe_subscription_id.
   const { error } = await admin.from("user_plans").upsert(row, { onConflict: "stripe_subscription_id" });
-  if (error) {
-    console.error("[billing sync] upsert failed", error.message);
-    return;
-  }
+  if (error) throw new Error(`[billing sync] user_plans upsert failed: ${error.message}`);
 
-  await admin.rpc("recompute_entitlement", { p_subject_type: subjectType, p_subject_id: subjectId });
+  const { error: recomputeErr } = await admin.rpc("recompute_entitlement", {
+    p_subject_type: subjectType,
+    p_subject_id: subjectId,
+  });
+  if (recomputeErr) throw new Error(`[billing sync] recompute_entitlement failed: ${recomputeErr.message}`);
 }

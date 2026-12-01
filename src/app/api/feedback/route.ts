@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
 
 // Node runtime so we can use Buffer for base64 image encoding.
 export const runtime = "nodejs";
@@ -9,6 +10,20 @@ const REPO = process.env.GITHUB_REPO_NAME || "the-raising-club";
 // Screenshots are committed here (kept off the production branch so they
 // never trigger a deploy — see vercel.json git.deploymentEnabled).
 const ASSET_BRANCH = "feedback-assets";
+
+// Abuse limits: this endpoint opens GitHub issues and commits files.
+const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+const MAX_TITLE = 200;
+const MAX_DESCRIPTION = 5000;
+const MAX_URL = 1000;
+// Server-derived extension per allowed MIME type (never trust the client's).
+const IMAGE_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+const ALLOWED_TYPES = new Set(["bug", "improvement", "idea"]);
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -61,8 +76,9 @@ async function uploadScreenshot(
 ): Promise<string | null> {
   try {
     if (!(await ensureAssetBranch(token))) return null;
+    const ext = IMAGE_EXT[file.type];
+    if (!ext) return null;
     const buffer = Buffer.from(await file.arrayBuffer());
-    const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
     const path = `screenshots/issue-${issueNumber}-${Date.now()}.${ext}`;
 
     const put = await fetch(
@@ -85,12 +101,20 @@ async function uploadScreenshot(
 }
 
 export async function POST(request: Request) {
+  // Signed-in (non-anonymous) users only: this endpoint creates public GitHub
+  // issues and commits files, so it must not be open to anonymous spam.
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || user.is_anonymous) {
+    return jsonError("Please sign in to send feedback.", 401);
+  }
+
   const token = process.env.GITHUB_TOKEN;
   if (!token) {
-    return jsonError(
-      "Feedback isn’t configured yet — set GITHUB_TOKEN (and optionally GITHUB_REPO_OWNER / GITHUB_REPO_NAME).",
-      500,
-    );
+    console.error("[feedback] GITHUB_TOKEN is not configured");
+    return jsonError("Feedback isn’t available right now. Please try again later.", 503);
   }
 
   let formData: FormData;
@@ -100,15 +124,28 @@ export async function POST(request: Request) {
     return jsonError("Invalid form data.", 400);
   }
 
-  const type = String(formData.get("type") || "bug");
-  const title = String(formData.get("title") || "").trim();
-  const description = String(formData.get("description") || "").trim();
-  const pageUrl = String(formData.get("pageUrl") || "").trim();
-  const email = String(formData.get("email") || "").trim();
-  const screenshot = formData.get("screenshot") as File | null;
+  const rawType = String(formData.get("type") || "bug");
+  const type = ALLOWED_TYPES.has(rawType) ? rawType : "bug";
+  const title = String(formData.get("title") || "").trim().slice(0, MAX_TITLE);
+  const description = String(formData.get("description") || "").trim().slice(0, MAX_DESCRIPTION);
+  const pageUrl = String(formData.get("pageUrl") || "").trim().slice(0, MAX_URL);
+  // Reporter identity comes from the session, never from the form.
+  const email = user.email ?? "";
+  // Optional follow-up address typed into the form — shown as unverified.
+  const followUp = String(formData.get("email") || "").trim().slice(0, 254);
+  const rawScreenshot = formData.get("screenshot");
+  const screenshot = rawScreenshot instanceof File ? rawScreenshot : null;
 
   if (!title) return jsonError("Title is required.", 400);
   if (!description) return jsonError("Description is required.", 400);
+  if (screenshot && screenshot.size > 0) {
+    if (screenshot.size > MAX_SCREENSHOT_BYTES) {
+      return jsonError("Screenshot is too large (max 5 MB).", 413);
+    }
+    if (!IMAGE_EXT[screenshot.type]) {
+      return jsonError("Screenshot must be a PNG, JPEG, GIF or WebP image.", 415);
+    }
+  }
 
   const typeLabel =
     type === "bug" ? "Bug" : type === "improvement" ? "Improvement" : "Idea";
@@ -119,7 +156,8 @@ export async function POST(request: Request) {
       description,
       "",
       `**Page:** ${pageUrl || "—"}`,
-      `**Reporter:** ${email || "Anonymous"}`,
+      `**Reporter:** ${email || user.id}`,
+      followUp && followUp !== email ? `**Follow-up email (unverified):** ${followUp}` : "",
       screenshotMd,
     ]
       .join("\n")
@@ -137,8 +175,9 @@ export async function POST(request: Request) {
   });
 
   if (!ghRes.ok) {
-    const err = await ghRes.text();
-    return jsonError(`GitHub issue creation failed: ${err}`, 502);
+    // Log the upstream detail server-side; never echo it to the client.
+    console.error("[feedback] GitHub issue creation failed:", ghRes.status, await ghRes.text());
+    return jsonError("Could not send feedback right now. Please try again later.", 502);
   }
 
   const issue = (await ghRes.json()) as { html_url: string; number: number };

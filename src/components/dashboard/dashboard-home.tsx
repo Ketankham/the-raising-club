@@ -168,7 +168,7 @@ export function DashboardHome({
                 <div>
                   <p className="truncate text-sm font-semibold text-ink">{nextEvent.title}</p>
                   <p className="text-xs text-ink-soft">
-                    {nextEvent.nextSession ? shortDateLabel(nextEvent.nextSession.startsAt) : "Upcoming"}
+                    {nextEvent.nextSession ? shortDateLabel(nextEvent.nextSession.startsAt, nextEvent.timezone ?? undefined) : "Upcoming"}
                     {nextEvent.location ? ` · ${locationLabel(nextEvent.location)}` : ""}
                   </p>
                 </div>

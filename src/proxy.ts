@@ -39,20 +39,32 @@ export async function proxy(request: NextRequest) {
   // Get pathname — i18n middleware preserves it, so we check against the original
   let { pathname } = request.nextUrl;
   // Strip locale prefix if present for route matching
-  const locale = pathname.split("/")[1];
-  if (locale && routing.locales.includes(locale as any)) {
-    pathname = pathname.slice(`/${locale}`.length) || "/";
+  const firstSegment = pathname.split("/")[1];
+  const urlLocale = routing.locales.includes(firstSegment as (typeof routing.locales)[number])
+    ? firstSegment
+    : null;
+  if (urlLocale) {
+    pathname = pathname.slice(`/${urlLocale}`.length) || "/";
   }
+  // Keep the visitor's language on redirects we issue (default locale is unprefixed).
+  const localePrefix = urlLocale && urlLocale !== routing.defaultLocale ? `/${urlLocale}` : "";
 
   // Beta lock (LIVE only): block the signup wizard so no new accounts are
   // created. Sign-in stays open for existing users. The redirect happens before
   // the wizard runs, so no anonymous account is ever created.
+  // People who already have an account (e.g. registered through an event, or
+  // signed up and awaiting email confirmation) must still be able to FINISH
+  // onboarding — only a brand-new visitor (no session, or a bare anonymous
+  // session with no email attached) is sent to /beta.
+  const hasAccount =
+    !!user && (!user.is_anonymous || !!user.email || !!(user as { new_email?: string }).new_email);
   if (
     isBetaLocked() &&
+    !hasAccount &&
     (pathname === "/onboarding" || pathname.startsWith("/onboarding/"))
   ) {
     const url = request.nextUrl.clone();
-    url.pathname = "/beta";
+    url.pathname = `${localePrefix}/beta`;
     url.search = "";
     return NextResponse.redirect(url);
   }
@@ -67,8 +79,9 @@ export async function proxy(request: NextRequest) {
   // their dashboard. Page-level server guards do the real role/completion check.
   if (needsAuth && !user) {
     const url = request.nextUrl.clone();
-    url.pathname = "/sign-in";
-    url.searchParams.set("next", pathname);
+    url.pathname = `${localePrefix}/sign-in`;
+    url.search = "";
+    url.searchParams.set("next", pathname + request.nextUrl.search);
     return NextResponse.redirect(url);
   }
 

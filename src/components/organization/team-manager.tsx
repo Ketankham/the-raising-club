@@ -27,7 +27,7 @@ export function TeamManager({ team }: { team: TeamData }) {
   return (
     <div className="mx-auto max-w-4xl">
       <h1 className="font-display text-2xl font-bold text-ink">Team — {team.orgName}</h1>
-      <p className="mt-1 text-ink-soft">Invite staff and manage who's part of your program.</p>
+      <p className="mt-1 text-ink-soft">Invite staff and manage who&apos;s part of your program.</p>
 
       {/* INVITE */}
       <section className="mt-6 rounded-2xl border border-ink/8 bg-white p-6">

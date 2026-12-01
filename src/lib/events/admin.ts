@@ -117,7 +117,7 @@ export async function getEventForEdit(id: string): Promise<EditableEvent | null>
     .from("events")
     .select(
       `*, event_sessions ( id, starts_at, ends_at ),
-       event_locations ( kind, neighborhood, address, lat, lng, arrival_notes, platform, join_url ),
+       event_locations ( kind, neighborhood, address, lat, lng, arrival_notes, platform ),
        event_resources ( id, label, url, kind, position ),
        event_instructors ( id, name, role_label, bio, avatar_url, position )`,
     )
@@ -129,6 +129,9 @@ export async function getEventForEdit(id: string): Promise<EditableEvent | null>
     a.starts_at.localeCompare(b.starts_at),
   )[0];
   const l = (e.event_locations ?? [])[0];
+  // join_url is only served via the gated RPC (managers pass).
+  const { data: jd } = await supabase.rpc("event_join_details", { target_event: e.id });
+  const joinUrl = (jd as { joinUrl?: string | null } | null)?.joinUrl ?? null;
 
   return {
     id: e.id,
@@ -160,7 +163,7 @@ export async function getEventForEdit(id: string): Promise<EditableEvent | null>
           address: l.address,
           arrivalNotes: l.arrival_notes,
           platform: l.platform,
-          joinUrl: l.join_url,
+          joinUrl,
           lat: l.lat ?? null,
           lng: l.lng ?? null,
         }

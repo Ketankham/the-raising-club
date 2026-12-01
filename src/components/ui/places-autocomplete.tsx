@@ -106,10 +106,14 @@ export function PlacesAutocomplete({
     autocompleteRef.current = ac;
   }, [ready, types, onPlace]);
 
-  // When initialValue changes externally (e.g. editing an existing record)
-  useEffect(() => {
+  // When initialValue changes externally (e.g. editing an existing record),
+  // adjust state during render rather than in an effect (avoids a cascading
+  // re-render; https://react.dev/learn/you-might-not-need-an-effect).
+  const [prevInitial, setPrevInitial] = useState(initialValue);
+  if (initialValue !== prevInitial) {
+    setPrevInitial(initialValue);
     setDisplayValue(initialValue);
-  }, [initialValue]);
+  }
 
   return (
     <input

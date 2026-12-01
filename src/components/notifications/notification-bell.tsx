@@ -11,6 +11,7 @@ import {
   type NotificationCategory,
   type UserNotification,
 } from "@/lib/notifications/types";
+import { safeNextPath } from "@/lib/safe-redirect";
 
 function formatWhen(iso: string): string {
   // Pure given the input (no Date.now()), client-only panel — no SSR mismatch.
@@ -75,7 +76,12 @@ export function NotificationBell({
       await markRead([item.id]);
     }
     setOpen(false);
-    if (item.link) router.push(item.link);
+    // Only follow same-site links: a notification link must never send the
+    // user to an external (potentially phishing) site.
+    if (item.link) {
+      const safe = safeNextPath(item.link, "");
+      if (safe) router.push(safe);
+    }
   }
 
   const grouped = groupItems(items);
