@@ -110,6 +110,24 @@ select pg_temp.t('legit: admin re-approves',                '00000000-0000-0000-
 select pg_temp.t('legit: author edits a module of live course', '00000000-0000-0000-0000-00000000000b', $q$update course_modules set title='M2' where id='29200000-0000-0000-0000-000000000001'$q$, false);
 select pg_temp.v('  ...child edit also triggers re-review', (select review_status='pending' from courses where id='29000000-0000-0000-0000-000000000001'));
 select pg_temp.t('ATTACK author deletes course with learners','00000000-0000-0000-0000-00000000000b', $q$delete from courses where id='29000000-0000-0000-0000-000000000001'$q$, true);
+-- ---------------------------------------------------------------------------
+-- Org branding (0051)
+-- ---------------------------------------------------------------------------
+select pg_temp.v('slugs backfilled + unique', (select count(distinct slug) = count(*) and bool_and(slug is not null) from organizations));
+select pg_temp.t('legit: org owner sets logo/tagline/website', '00000000-0000-0000-0000-00000000000b', $q$update organizations set logo_url='https://xocomzqhlciukgodjptr.supabase.co/storage/v1/object/public/org-branding/10000000-0000-0000-0000-000000000001/logo.png', tagline='Play-based learning since 2009', website_url='https://victim.example' where id='10000000-0000-0000-0000-000000000001'$q$, false);
+select pg_temp.v('  ...org courses carry the brand', (select bool_and(host_logo_url like '%/org-branding/%' and host_tagline='Play-based learning since 2009' and host_website_url='https://victim.example' and host_slug=(select slug from organizations where id='10000000-0000-0000-0000-000000000001')) from courses where org_id='10000000-0000-0000-0000-000000000001'));
+select pg_temp.v('  ...rebrand did not trigger a re-review', (select review_status='pending' from courses where id='29000000-0000-0000-0000-000000000001'));
+select pg_temp.t('ATTACK hot-linked / tracking logo URL',   '00000000-0000-0000-0000-00000000000b', $q$update organizations set logo_url='https://evil.example/pixel.png' where id='10000000-0000-0000-0000-000000000001'$q$, true);
+select pg_temp.t('ATTACK javascript: website URL',          '00000000-0000-0000-0000-00000000000b', $q$update organizations set website_url='javascript:alert(1)' where id='10000000-0000-0000-0000-000000000001'$q$, true);
+select pg_temp.t('ATTACK org takes another slug (ignored)', '00000000-0000-0000-0000-00000000000b', $q$update organizations set slug='other-org' where id='10000000-0000-0000-0000-000000000001'$q$, false);
+select pg_temp.v('  ...slug unchanged', (select slug='victim-org' from organizations where id='10000000-0000-0000-0000-000000000001'));
+select pg_temp.t('legit: same-name org gets a unique slug under RLS', '00000000-0000-0000-0000-00000000000b', $q$insert into organizations(id,name,owner_user_id) values ('10000000-0000-0000-0000-000000000003','Victim Org',auth.uid())$q$, false);
+select pg_temp.v('  ...slug victim-org-2', (select slug='victim-org-2' from organizations where id='10000000-0000-0000-0000-000000000003'));
+select pg_temp.t('legit: org admin uploads to own folder',  '00000000-0000-0000-0000-00000000000b', $q$insert into storage.objects(bucket_id,name) values ('org-branding','10000000-0000-0000-0000-000000000001/logo.png')$q$, false);
+select pg_temp.t('ATTACK upload into another org folder',   '00000000-0000-0000-0000-00000000000a', $q$insert into storage.objects(bucket_id,name) values ('org-branding','10000000-0000-0000-0000-000000000001/x.png')$q$, true);
+select pg_temp.t('ATTACK upload to non-uuid folder',        '00000000-0000-0000-0000-00000000000b', $q$insert into storage.objects(bucket_id,name) values ('org-branding','public/x.png')$q$, true);
+select pg_temp.t('ATTACK staff (non-admin) replaces logo',  '00000000-0000-0000-0000-00000000000e', $q$update storage.objects set name='10000000-0000-0000-0000-000000000001/logo2.png' where bucket_id='org-branding'$q$, false);
+select pg_temp.v('  ...logo object untouched', (select count(*)=1 from storage.objects where bucket_id='org-branding' and name='10000000-0000-0000-0000-000000000001/logo.png'));
 -- Trusted definer paths must still work through the guards.
 insert into course_quizzes (id, course_id, pass_threshold) values ('23000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000002',60);
 insert into course_quiz_questions (id, course_id, quiz_id, prompt) values ('24000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000002','23000000-0000-0000-0000-000000000001','Q');

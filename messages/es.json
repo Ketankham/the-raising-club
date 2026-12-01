@@ -496,7 +496,10 @@
       "categoryAll": "Todas las categorías",
       "approach": "Enfoque",
       "approachAll": "Todos los enfoques",
-      "skills": "Habilidades"
+      "skills": "Habilidades",
+      "provider": "Ofrecido por",
+      "providerAll": "Todos los proveedores",
+      "providerTrc": "The Raising Club"
     }
   },
   "eventsPage": {

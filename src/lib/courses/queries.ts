@@ -24,6 +24,8 @@ export interface CourseListItem {
   skillIds: string[];
   /** Organization that offers the course (null = The Raising Club). */
   hostName: string | null;
+  hostLogoUrl: string | null;
+  hostSlug: string | null;
   membersOnly: boolean;
 }
 
@@ -38,6 +40,8 @@ export interface CourseFilters {
   ageMax?: number;
   /** undefined = show both courses and bundles */
   contentType?: CourseContentType;
+  /** Provider: an organization's slug, or "trc" for The Raising Club's own. */
+  org?: string;
 }
 
 /**
@@ -58,6 +62,8 @@ export interface CatalogItem {
   isFeatured: boolean;
   // course-only
   hostName?: string | null;
+  hostLogoUrl?: string | null;
+  hostSlug?: string | null;
   membersOnly?: boolean;
   moduleCount?: number;
   estimatedLearningMinutes?: number | null;
@@ -74,7 +80,9 @@ export interface CatalogItem {
  */
 export async function listCatalog(filters: CourseFilters = {}): Promise<CatalogItem[]> {
   const wantCourses = filters.contentType !== "bundle";
-  const wantBundles = filters.contentType !== "course";
+  // Learning paths (bundles) are The Raising Club's own — hide them when
+  // browsing a partner organization's courses.
+  const wantBundles = filters.contentType !== "course" && (!filters.org || filters.org === "trc");
 
   const [courses, bundles] = await Promise.all([
     wantCourses ? listPublishedCourses(filters) : Promise.resolve([]),
@@ -95,6 +103,8 @@ export async function listCatalog(filters: CourseFilters = {}): Promise<CatalogI
     currency: c.currency,
     isFeatured: c.isFeatured,
     hostName: c.hostName,
+    hostLogoUrl: c.hostLogoUrl,
+    hostSlug: c.hostSlug,
     membersOnly: c.membersOnly,
     moduleCount: c.moduleCount,
     estimatedLearningMinutes: c.estimatedLearningMinutes,
@@ -140,6 +150,8 @@ function matches(item: CourseListItem, f: CourseFilters): boolean {
   if (f.careType && item.careType !== f.careType) return false;
   if (f.skillIds?.length && !f.skillIds.every((s) => item.skillIds.includes(s))) return false;
   if (!ageOverlaps(item.ageMinMonths, item.ageMaxMonths, f.ageMax)) return false;
+  if (f.org === "trc" && item.hostSlug) return false;
+  if (f.org && f.org !== "trc" && item.hostSlug !== f.org) return false;
   return true;
 }
 
@@ -151,7 +163,7 @@ export async function listPublishedCourses(filters: CourseFilters = {}): Promise
     .select(
       `id, slug, title, summary, cover_image_url, care_type, age_min_months, age_max_months,
        is_free, price_cents, compare_at_price_cents, currency, is_featured,
-       estimated_learning_minutes, category_id, approach_id, host_name, audience,
+       estimated_learning_minutes, category_id, approach_id, host_name, host_logo_url, host_slug, audience,
        course_modules ( id ), course_skills ( skill_id )`,
     )
     .eq("status", "published");
@@ -177,6 +189,8 @@ export async function listPublishedCourses(filters: CourseFilters = {}): Promise
     moduleCount: (c.course_modules ?? []).length,
     skillIds: (c.course_skills ?? []).map((s: any) => s.skill_id),
     hostName: c.host_name ?? null,
+    hostLogoUrl: c.host_logo_url ?? null,
+    hostSlug: c.host_slug ?? null,
     membersOnly: c.audience === "org_members",
   }));
 
@@ -265,5 +279,65 @@ export function parseCourseFilters(sp: Record<string, string | string[] | undefi
     skillIds: skills ? skills.split(",").filter(Boolean) : undefined,
     ageMax: num("ageMax"),
     contentType: type === "course" || type === "bundle" ? type : undefined,
+    org: (one("org") ?? "").match(/^[a-z0-9-]{1,60}$/) ? one("org") : undefined,
   };
+}
+
+export interface CourseProvider {
+  slug: string;
+  name: string;
+  logoUrl: string | null;
+  tagline: string | null;
+  websiteUrl: string | null;
+  courseCount: number;
+}
+
+/** Organizations with at least one course the visitor can see (RLS-scoped),
+ *  for the catalog's "Offered by" filter and provider banner. */
+export async function listCourseProviders(): Promise<CourseProvider[]> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("courses")
+    .select("host_slug, host_name, host_logo_url, host_tagline, host_website_url")
+    .eq("status", "published")
+    .not("host_slug", "is", null);
+  const bySlug = new Map<string, CourseProvider>();
+  for (const c of (data ?? []) as any[]) {
+    const p = bySlug.get(c.host_slug);
+    if (p) p.courseCount += 1;
+    else
+      bySlug.set(c.host_slug, {
+        slug: c.host_slug,
+        name: c.host_name ?? "Organization",
+        logoUrl: c.host_logo_url ?? null,
+        tagline: c.host_tagline ?? null,
+        websiteUrl: c.host_website_url ?? null,
+        courseCount: 1,
+      });
+  }
+  return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export interface OrgCourseLink {
+  slug: string;
+  title: string;
+  coverImageUrl: string | null;
+  membersOnly: boolean;
+}
+
+/** Published courses of one organization that the visitor can see (RLS). */
+export async function listOrgCourses(orgId: string): Promise<OrgCourseLink[]> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("courses")
+    .select("slug, title, cover_image_url, audience")
+    .eq("org_id", orgId)
+    .eq("status", "published")
+    .order("published_at", { ascending: false });
+  return ((data ?? []) as any[]).map((c) => ({
+    slug: c.slug,
+    title: c.title,
+    coverImageUrl: c.cover_image_url ?? null,
+    membersOnly: c.audience === "org_members",
+  }));
 }

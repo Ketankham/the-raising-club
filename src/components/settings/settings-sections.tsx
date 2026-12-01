@@ -15,6 +15,8 @@ import {
   updateParentPreferences,
 } from "@/lib/settings/actions";
 import { startSubscriptionCheckout, openBillingPortal } from "@/lib/billing/actions";
+import { updateOrgBranding } from "@/lib/org-profile-actions";
+import { createClient } from "@/lib/supabase/client";
 
 type Result = { ok: true } | { ok: false; error: string };
 
@@ -462,6 +464,111 @@ export function MembershipSection(props: {
       </div>
       <ErrorText>{error}</ErrorText>
       <ErrorText>{billingError}</ErrorText>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Organization brand — logo, tagline, website (shown on public course pages)
+// ---------------------------------------------------------------------------
+const LOGO_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+const LOGO_MAX_BYTES = 1024 * 1024;
+
+export function OrgBrandSection(props: {
+  orgId: string;
+  orgName: string;
+  logoUrl: string | null;
+  tagline: string | null;
+  websiteUrl: string | null;
+  slug: string | null;
+}) {
+  const { pending, error, saved, run } = useSave();
+  const [logoUrl, setLogoUrl] = useState<string | null>(props.logoUrl);
+  const [tagline, setTagline] = useState(props.tagline ?? "");
+  const [website, setWebsite] = useState(props.websiteUrl ?? "");
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadError(null);
+    const ext = LOGO_TYPES[file.type];
+    if (!ext) return setUploadError("Use a PNG, JPG or WebP image.");
+    if (file.size > LOGO_MAX_BYTES) return setUploadError("That image is over 1 MB — please use a smaller file.");
+    setUploading(true);
+    try {
+      const supabase = createClient();
+      const path = `${props.orgId}/logo-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("org-branding")
+        .upload(path, file, { contentType: file.type, upsert: false });
+      if (upErr) return setUploadError("Upload failed. Please try again.");
+      setLogoUrl(supabase.storage.from("org-branding").getPublicUrl(path).data.publicUrl);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  const initials = props.orgName.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+
+  return (
+    <Card
+      title="Brand"
+      description="Your logo, tagline and website appear on your courses in the public catalog, on course pages and on certificates."
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => updateOrgBranding({ logoUrl, tagline, websiteUrl: website }));
+        }}
+        className="space-y-5"
+      >
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-2xl border border-ink/10 bg-cream">
+            {logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={logoUrl} alt={`${props.orgName} logo`} className="h-full w-full object-contain p-1.5" />
+            ) : (
+              <span className="font-display text-xl font-bold text-ink-soft">{initials}</span>
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-2">
+              <label className="inline-flex cursor-pointer items-center rounded-full bg-ink/5 px-5 py-2 font-display text-sm font-semibold text-ink transition hover:bg-ink/10 focus-within:ring-2 focus-within:ring-primary">
+                {uploading ? "Uploading…" : logoUrl ? "Replace logo" : "Upload logo"}
+                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={onFile} disabled={uploading} className="sr-only" />
+              </label>
+              {logoUrl && (
+                <button type="button" onClick={() => setLogoUrl(null)} className="rounded-full px-4 py-2 text-sm font-semibold text-ink-soft hover:text-ink">
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-ink-soft">PNG, JPG or WebP, up to 1 MB. A square logo on a light background works best.</p>
+            {uploadError && <ErrorText>{uploadError}</ErrorText>}
+          </div>
+        </div>
+
+        <Field label="Tagline">
+          <input className={inputClass} value={tagline} maxLength={140} onChange={(e) => setTagline(e.target.value)} placeholder="e.g. Play-based learning since 2009" />
+        </Field>
+        <Field label="Website">
+          <input className={inputClass} type="url" inputMode="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://" />
+        </Field>
+
+        {error && <ErrorText>{error}</ErrorText>}
+        <div className="flex flex-wrap items-center gap-3">
+          <SaveButton pending={pending || uploading} />
+          <Saved show={saved} />
+          {props.slug && (
+            <Link href={`/courses?org=${props.slug}`} className="text-sm font-semibold text-primary hover:underline">
+              See your courses in the catalog
+            </Link>
+          )}
+        </div>
+      </form>
     </Card>
   );
 }

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ProviderLogo } from "./provider-logo";
 import { BookOpen, Clock, Heart, ImageIcon, Layers } from "lucide-react";
 import { coursePriceLabel, compareAtLabel, durationLabel } from "@/lib/courses/format";
 import type { CatalogItem } from "@/lib/courses/queries";
@@ -56,7 +57,15 @@ export function CatalogCard({ item }: { item: CatalogItem }) {
         </Link>
         {(item.hostName || item.membersOnly) && (
           <p className="-mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-            {item.hostName && <span>Offered by {item.hostName}</span>}
+            {item.hostName && (
+              <Link
+                href={item.hostSlug ? `/courses?org=${item.hostSlug}` : "/courses"}
+                className="inline-flex items-center gap-1.5 font-medium text-ink-soft hover:text-ink"
+              >
+                <ProviderLogo name={item.hostName} logoUrl={item.hostLogoUrl} size={22} />
+                {item.hostName}
+              </Link>
+            )}
             {item.membersOnly && (
               <span className="rounded-full bg-lavender px-2 py-0.5 font-semibold text-ink">Members only</span>
             )}

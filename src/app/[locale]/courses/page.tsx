@@ -5,7 +5,8 @@ import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { CoursesFilters } from "@/components/courses/courses-filters";
 import { CatalogCard } from "@/components/courses/course-card";
-import { listCatalog, getPublicTaxonomy, parseCourseFilters } from "@/lib/courses/queries";
+import { listCatalog, getPublicTaxonomy, parseCourseFilters, listCourseProviders } from "@/lib/courses/queries";
+import { ProviderLogo } from "@/components/courses/provider-logo";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -24,10 +25,11 @@ export default async function CoursesPage({
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   const isLoggedIn = !!user && !user.is_anonymous;
-  const [items, taxonomy] = await Promise.all([listCatalog(filters), getPublicTaxonomy()]);
+  const [items, taxonomy, providers] = await Promise.all([listCatalog(filters), getPublicTaxonomy(), listCourseProviders()]);
+  const provider = filters.org && filters.org !== "trc" ? providers.find((p) => p.slug === filters.org) ?? null : null;
 
   const hidden: { name: string; value: string }[] = [];
-  for (const k of ["category", "approach", "care", "skills", "ageMax", "type"]) {
+  for (const k of ["category", "approach", "care", "skills", "ageMax", "type", "org"]) {
     const v = sp[k];
     const val = Array.isArray(v) ? v[0] : v;
     if (val) hidden.push({ name: k, value: val });
@@ -61,10 +63,30 @@ export default async function CoursesPage({
 
           <div className="lg:flex lg:gap-8">
             <div className="mb-6 lg:mb-0 lg:w-64 lg:shrink-0">
-              <CoursesFilters taxonomy={taxonomy} />
+              <CoursesFilters taxonomy={taxonomy} providers={providers} />
             </div>
 
             <div className="flex-1">
+              {provider && (
+                <section aria-label={`Courses offered by ${provider.name}`} className="mb-6 flex flex-wrap items-center gap-4 rounded-2xl border border-ink/10 bg-white p-5 shadow-sm">
+                  <ProviderLogo name={provider.name} logoUrl={provider.logoUrl} size={64} className="rounded-2xl" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-ink-soft">Courses offered by</p>
+                    <h2 className="font-display text-2xl font-bold text-ink">{provider.name}</h2>
+                    {provider.tagline && <p className="mt-0.5 text-sm text-ink-soft">{provider.tagline}</p>}
+                  </div>
+                  {provider.websiteUrl && (
+                    <a
+                      href={provider.websiteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="rounded-full border border-ink/15 px-4 py-2 text-sm font-semibold text-ink hover:bg-cream"
+                    >
+                      Visit website
+                    </a>
+                  )}
+                </section>
+              )}
               {items.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-ink/15 bg-white/50 p-12 text-center">
                   <p className="font-display text-lg font-bold text-ink">{t("noResults")}</p>

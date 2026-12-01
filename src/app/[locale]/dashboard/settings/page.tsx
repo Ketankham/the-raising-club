@@ -12,6 +12,7 @@ import {
   MembershipSection,
   ParentPreferencesSection,
   ProfileLinkSection,
+  OrgBrandSection,
 } from "@/components/settings/settings-sections";
 
 export const metadata: Metadata = { title: "Settings — The Raising Club" };
@@ -56,6 +57,17 @@ export default async function SettingsPage() {
               body="Your professional profile — headline, experience, availability, and credentials — is managed separately."
               href="/profile"
               cta="Edit public profile"
+            />
+          )}
+
+          {data.organization?.canManage && (
+            <OrgBrandSection
+              orgId={data.organization.id}
+              orgName={data.organization.name}
+              logoUrl={data.organization.logoUrl}
+              tagline={data.organization.tagline}
+              websiteUrl={data.organization.websiteUrl}
+              slug={data.organization.slug}
             />
           )}
 

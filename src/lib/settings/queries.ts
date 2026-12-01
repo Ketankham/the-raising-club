@@ -18,7 +18,17 @@ export interface SettingsData {
   planInterval: "monthly" | "annual";
   // Role extras
   parent: { childTerm: string | null; intents: string[] } | null;
-  organization: { name: string; about: string | null } | null;
+  organization: {
+    id: string;
+    name: string;
+    about: string | null;
+    logoUrl: string | null;
+    tagline: string | null;
+    websiteUrl: string | null;
+    slug: string | null;
+    /** Owner/admin of the org (may edit its brand). */
+    canManage: boolean;
+  } | null;
 }
 
 /** Account-level settings for the current signed-in user (any non-admin role). */
@@ -40,9 +50,24 @@ export async function getSettingsData(): Promise<SettingsData> {
     // Via active membership (covers org admins who aren't the owner).
     const membership = await getMyOrgMembership(supabase);
     const { data } = membership
-      ? await supabase.from("organizations").select("name, about").eq("id", membership.orgId).maybeSingle()
+      ? await supabase
+          .from("organizations")
+          .select("id, name, about, logo_url, tagline, website_url, slug")
+          .eq("id", membership.orgId)
+          .maybeSingle()
       : { data: null };
-    organization = data ? { name: data.name, about: data.about } : null;
+    organization = data
+      ? {
+          id: data.id,
+          name: data.name,
+          about: data.about,
+          logoUrl: data.logo_url ?? null,
+          tagline: data.tagline ?? null,
+          websiteUrl: data.website_url ?? null,
+          slug: data.slug ?? null,
+          canManage: membership?.memberRole === "owner" || membership?.memberRole === "admin",
+        }
+      : null;
   }
 
   return {
