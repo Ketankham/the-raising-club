@@ -6,6 +6,7 @@ import { Share2, Pencil, Check, MapPin, Users, Briefcase, LayoutDashboard } from
 import type { OrgProfileData } from "@/lib/org-profile";
 import { AGE_GROUPS } from "@/lib/caregiver-options";
 import { updateOrgAbout, updateOrgProgram, toggleOrgPublish } from "@/lib/org-profile-actions";
+import type { OrgCourseLink } from "@/lib/courses/queries";
 
 const PROGRAM_TYPES: Record<string, string> = {
   daycare: "Daycare / Childcare center", preschool: "Preschool", afterschool: "After-school program",
@@ -55,7 +56,15 @@ function CheckList({ options, value, onChange }: { options: [string, string][]; 
   );
 }
 
-export function OrgProfile({ data, isOwner }: { data: OrgProfileData; isOwner: boolean }) {
+export function OrgProfile({
+  data,
+  isOwner,
+  courses = [],
+}: {
+  data: OrgProfileData;
+  isOwner: boolean;
+  courses?: OrgCourseLink[];
+}) {
   const [toast, setToast] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -91,10 +100,31 @@ export function OrgProfile({ data, isOwner }: { data: OrgProfileData; isOwner: b
 
       <div className="mx-auto max-w-[900px] px-6 pb-20 pt-8">
         <div className="mb-6 flex flex-wrap items-center gap-5">
-          <div className="flex h-[104px] w-[104px] shrink-0 items-center justify-center rounded-2xl border-4 border-white bg-[#e8c9b4] font-serif text-[2.2rem] text-[#c4724a] shadow-[0_4px_24px_rgba(30,42,35,.08)]">{initials(data.name)}</div>
+          {data.logoUrl ? (
+            <div className="flex h-[104px] w-[104px] shrink-0 items-center justify-center overflow-hidden rounded-2xl border-4 border-white bg-white shadow-[0_4px_24px_rgba(30,42,35,.08)]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={data.logoUrl} alt={`${data.name} logo`} className="h-full w-full object-contain p-2" />
+            </div>
+          ) : (
+            <div className="flex h-[104px] w-[104px] shrink-0 items-center justify-center rounded-2xl border-4 border-white bg-[#e8c9b4] font-serif text-[2.2rem] text-[#c4724a] shadow-[0_4px_24px_rgba(30,42,35,.08)]">{initials(data.name)}</div>
+          )}
           <div className="flex-1 pb-2">
             <h1 className="font-serif text-[1.85rem] font-semibold leading-tight text-[#1e2a23]">{data.name}</h1>
-            <p className="mt-1 text-[.9rem] text-[#6b7c72]">{tagline} · {location}</p>
+            {data.brandTagline && <p className="mt-1 text-[.95rem] text-[#1e2a23]">{data.brandTagline}</p>}
+            <p className="mt-1 text-[.9rem] text-[#6b7c72]">
+              {tagline} · {location}
+              {data.websiteUrl && (
+                <>
+                  {" · "}
+                  <a href={data.websiteUrl} target="_blank" rel="noopener noreferrer nofollow" className="font-medium text-[#3a5a45] hover:underline">Website</a>
+                </>
+              )}
+            </p>
+            {isOwner && (
+              <Link href="/dashboard/settings" className="mt-1 inline-block text-[.8rem] font-medium text-[#c4724a] hover:underline">
+                {data.logoUrl ? "Edit logo & brand in Settings" : "Add your logo in Settings"}
+              </Link>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2.5 pb-2.5">
             <button onClick={share} className="flex items-center gap-1.5 rounded-full border-[1.5px] border-[#ede5d8] bg-white px-4 py-2 text-[.85rem] font-medium text-[#1e2a23] transition hover:border-[#3a5a45] hover:text-[#3a5a45]">
@@ -161,6 +191,33 @@ export function OrgProfile({ data, isOwner }: { data: OrgProfileData; isOwner: b
           </div>
 
           <div className="flex flex-col gap-5">
+            {courses.length > 0 && (
+              <Card title="Courses">
+                <ul className="flex flex-col gap-2.5">
+                  {courses.slice(0, 5).map((c) => (
+                    <li key={c.slug}>
+                      <Link href={`/courses/${c.slug}`} className="flex items-center gap-3 rounded-lg p-1 transition hover:bg-[#faf6f1]">
+                        {c.coverImageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={c.coverImageUrl} alt="" className="h-10 w-14 shrink-0 rounded-md object-cover" />
+                        ) : (
+                          <span aria-hidden className="h-10 w-14 shrink-0 rounded-md bg-[#ede5d8]" />
+                        )}
+                        <span className="min-w-0 text-[.86rem] font-medium leading-snug text-[#1e2a23]">
+                          {c.title}
+                          {c.membersOnly && <span className="ml-1.5 text-[.72rem] font-normal text-[#6b7c72]">· members only</span>}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+                {data.slug && (
+                  <Link href={`/courses?org=${data.slug}`} className="mt-3 inline-block text-[.82rem] font-medium text-[#3a5a45] hover:underline">
+                    See all courses →
+                  </Link>
+                )}
+              </Card>
+            )}
             <Card title="At a glance">
               {[["Program size", data.size ? PROGRAM_SIZE[data.size] : "—"], ["Locations", data.multiLocation ? "Multiple" : "Single"], ...(isOwner ? [["Team members", String(data.memberCount)], ["Open roles", String(data.jobs.filter((j) => j.status === "open").length)]] as [string, string][] : [])].map(([k, v]) => (
                 <div key={k} className="flex items-center justify-between border-b border-[#ede5d8] py-2.5 text-[.88rem] last:border-none"><span className="text-[#6b7c72]">{k}</span><span className="font-semibold text-[#1e2a23]">{v}</span></div>

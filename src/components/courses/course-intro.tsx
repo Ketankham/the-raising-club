@@ -1,4 +1,6 @@
 import { BookOpen, Clock, Users, GraduationCap, Check } from "lucide-react";
+import Link from "next/link";
+import { ProviderLogo } from "./provider-logo";
 import { VideoEmbed } from "./video-embed";
 import { EnrollButton } from "./enroll-button";
 import { ageRangeLabel, durationLabel } from "@/lib/courses/format";
@@ -22,12 +24,38 @@ export function CourseIntro({ course, signedIn }: { course: LearnerCourse; signe
 
           <h1 className="mt-6 font-display text-3xl font-bold text-ink lg:text-4xl">{course.title}</h1>
           {(course.hostName || course.membersOnly) && (
-            <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-soft">
-              {course.hostName && <span>Offered by <span className="font-semibold text-ink">{course.hostName}</span></span>}
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {course.hostName && (
+                <div className="flex items-center gap-3">
+                  <ProviderLogo name={course.hostName} logoUrl={course.hostLogoUrl} size={44} className="rounded-xl" />
+                  <div className="min-w-0 text-sm">
+                    <p className="text-ink-soft">
+                      Offered by{" "}
+                      <Link
+                        href={course.hostSlug ? `/courses?org=${course.hostSlug}` : "/courses"}
+                        className="font-semibold text-ink hover:underline"
+                      >
+                        {course.hostName}
+                      </Link>
+                    </p>
+                    {(course.hostTagline || course.hostWebsiteUrl) && (
+                      <p className="text-xs text-ink-soft">
+                        {course.hostTagline}
+                        {course.hostTagline && course.hostWebsiteUrl ? " · " : ""}
+                        {course.hostWebsiteUrl && (
+                          <a href={course.hostWebsiteUrl} target="_blank" rel="noopener noreferrer nofollow" className="font-medium text-primary hover:underline">
+                            Website
+                          </a>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
               {course.membersOnly && (
                 <span className="rounded-full bg-lavender px-2.5 py-0.5 text-xs font-semibold text-ink">Members only</span>
               )}
-            </p>
+            </div>
           )}
           {course.subtitle && <p className="mt-2 text-lg text-ink-soft">{course.subtitle}</p>}
           {course.description && <p className="mt-4 whitespace-pre-line text-ink-soft">{course.description}</p>}

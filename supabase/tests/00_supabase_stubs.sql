@@ -19,9 +19,11 @@ create function auth.role() returns text language sql stable as
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on all functions in schema auth to anon, authenticated, service_role;
 create schema storage;
-create table storage.buckets (id text primary key, name text, public boolean);
+create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
 create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid);
 alter table storage.objects enable row level security;
+-- As on Supabase: API roles hold table privileges; RLS policies decide.
+grant all on storage.objects, storage.buckets to anon, authenticated, service_role;
 grant usage on schema public, storage to anon, authenticated, service_role;
 -- Supabase default privileges: API roles get table + sequence + function access.
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;

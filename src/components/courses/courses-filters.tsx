@@ -4,12 +4,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { SlidersHorizontal } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { CARE_TYPE_LABELS, type CourseCareType } from "@/lib/courses/types";
-import type { CourseTaxonomyLite } from "@/lib/courses/queries";
+import type { CourseTaxonomyLite, CourseProvider } from "@/lib/courses/queries";
 
 const selectCls =
   "w-full rounded-xl border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none";
 
-export function CoursesFilters({ taxonomy }: { taxonomy: CourseTaxonomyLite }) {
+export function CoursesFilters({ taxonomy, providers = [] }: { taxonomy: CourseTaxonomyLite; providers?: CourseProvider[] }) {
   const t = useTranslations("coursesPage.filters");
   const router = useRouter();
   const sp = useSearchParams();
@@ -113,6 +113,19 @@ export function CoursesFilters({ taxonomy }: { taxonomy: CourseTaxonomyLite }) {
             </span>
           </div>
         </div>
+
+        {providers.length > 0 && (
+          <div>
+            <label className="mb-1.5 block text-sm font-semibold text-ink">{t("provider")}</label>
+            <select className={selectCls} value={get("org")} onChange={(e) => setParam("org", e.target.value || null)}>
+              <option value="">{t("providerAll")}</option>
+              <option value="trc">{t("providerTrc")}</option>
+              {providers.map((p) => (
+                <option key={p.slug} value={p.slug}>{p.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div>
           <label className="mb-1.5 block text-sm font-semibold text-ink">{t("category")}</label>

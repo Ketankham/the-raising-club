@@ -496,7 +496,10 @@
       "categoryAll": "All categories",
       "approach": "Approach",
       "approachAll": "All approaches",
-      "skills": "Skills"
+      "skills": "Skills",
+      "provider": "Offered by",
+      "providerAll": "All providers",
+      "providerTrc": "The Raising Club"
     }
   },
   "eventsPage": {

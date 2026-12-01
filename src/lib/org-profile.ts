@@ -16,6 +16,10 @@ export interface OrgProfileData {
   pendingInvites: { id: string; email: string; status: string }[];
   jobs: { id: string; title: string; status: string }[];
   isPublished: boolean;
+  logoUrl: string | null;
+  brandTagline: string | null;
+  websiteUrl: string | null;
+  slug: string | null;
   isManager: boolean;
 }
 
@@ -59,6 +63,10 @@ export async function getOrgProfileForUser(userId: string): Promise<OrgProfileDa
     pendingInvites: invites.data ?? [],
     jobs: jobs.data ?? [],
     isPublished: org.is_published ?? false,
+    logoUrl: org.logo_url ?? null,
+    brandTagline: org.tagline ?? null,
+    websiteUrl: org.website_url ?? null,
+    slug: org.slug ?? null,
     isManager: ["owner", "admin"].includes(membership.data?.member_role ?? "") || org.owner_user_id === userId,
   };
 }
@@ -86,6 +94,10 @@ export async function getPublicOrgProfile(orgId: string): Promise<OrgProfileData
     pendingInvites: [],
     jobs: [],
     isPublished: true,
+    logoUrl: pub.logoUrl ?? null,
+    brandTagline: pub.tagline ?? null,
+    websiteUrl: pub.websiteUrl ?? null,
+    slug: pub.slug ?? null,
     isManager: false,
   };
 }
