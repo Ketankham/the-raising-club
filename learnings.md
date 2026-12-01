@@ -392,3 +392,66 @@ node --env-file=.env.local scripts/apply-migrations.mjs 0046
 # Then reload PostgREST schema cache:
 node --env-file=.env.local scripts/reload-schema.mjs
 ```
+
+---
+
+## 19. Column guards inside SECURITY DEFINER can never see the end user
+
+**Symptom**
+- A BEFORE UPDATE trigger meant to stop users editing `profiles.role` never
+  fires its check; any user can still `PATCH {"role":"admin"}`.
+
+**Root cause**
+- The trigger function was `SECURITY DEFINER`. Inside it `current_user` is the
+  function owner (postgres), so "is this an `authenticated`/`anon` caller?"
+  is always false.
+
+**Fix**
+- Guard triggers are **SECURITY INVOKER** and test
+  `is_end_user_caller()` (`current_user in ('authenticated','anon')`). Writes
+  from trusted SECURITY DEFINER RPCs (e.g. `submit_course_quiz`) run as the
+  owner and pass; the service role is `service_role` and passes.
+- Lookups the guard needs past RLS go through small SECURITY DEFINER helpers
+  (`org_owner_of`, `lock_event_for_registration`, …). See 0048.
+- The same applies to *any* definer function: `household_for_user` checked
+  `is_end_user_caller()` and leaked — use `auth.uid()` comparisons there.
+
+**Guardrail / checklist**
+- [ ] Never call `is_end_user_caller()` from a SECURITY DEFINER function.
+- [ ] Add an ATTACK + a legit case to `supabase/tests/02_rls_tests.sql` for
+      every new policy/trigger and run `supabase/tests/run.sh`.
+
+---
+
+## 20. `GRANT ... TO authenticated` restricts nothing on functions
+
+- Postgres grants EXECUTE on new functions to PUBLIC by default (and
+  Supabase's default privileges add anon/authenticated). A privileged
+  SECURITY DEFINER RPC (`create_notification`, `recompute_entitlement`) was
+  callable by anyone despite only being "granted to authenticated".
+- **Fix:** `revoke execute ... from public, anon, authenticated` then grant to
+  `service_role`, and call it from the server with `createAdminClient()`.
+- **Guardrail:** every new SECURITY DEFINER function gets an explicit
+  revoke/grant pair in the same migration.
+
+---
+
+## 21. Hiding a column breaks `select("*")`
+
+- 0048 hides `caregiver_profiles.date_of_birth/authenticate_user_code`,
+  `course_modules.body/video_url`, `course_module_resources.url/file_path` and
+  `event_locations.join_url/join_instructions` from API roles via column
+  grants. Any user-client `select("*")` (or embed `table(*)`) on those tables
+  now fails with "permission denied for column".
+- Read them through the gated RPCs (`course_content`, `event_join_details`)
+  or the service role scoped to the caller's own row.
+- **Guardrail:** when adding a column to one of these tables, re-run the grant
+  block in 0048 §5/§16 (new columns are NOT auto-granted).
+
+---
+
+## 22. Routes under `[locale]/api/*` are unreachable
+
+- `proxy.ts` bypasses i18n for `/api/*`, so `/api/x` never rewrites to
+  `/[locale]/api/x` → 404. The Stripe webhook, feedback and error endpoints
+  all silently 404'd in production. All route handlers live in `src/app/api/`.
