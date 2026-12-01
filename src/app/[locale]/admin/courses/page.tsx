@@ -26,6 +26,12 @@ export default async function AdminCoursesPage() {
             )}
           </Link>
           <Link
+            href="/admin/courses/revenue"
+            className="inline-flex items-center gap-2 rounded-full border border-ink/15 px-4 py-2.5 text-sm font-semibold text-ink-soft hover:text-ink"
+          >
+            Revenue
+          </Link>
+          <Link
             href="/admin/courses/bundles"
             className="inline-flex items-center gap-2 rounded-full border border-ink/15 px-4 py-2.5 text-sm font-semibold text-ink-soft hover:text-ink"
           >

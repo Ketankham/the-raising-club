@@ -14,6 +14,11 @@ export interface CourseReviewMeta {
   reviewNote: string | null;
   submittedAt: string | null;
   slug: string;
+  /** Platform fee % for this org's course sales (org courses only). */
+  commissionPct: number | null;
+  /** A price change on a live course awaiting admin approval (null = none). */
+  proposedIsFree: boolean | null;
+  proposedPriceCents: number | null;
 }
 export type CourseCareType = "home_family" | "small_groups" | "schools_centers";
 export type CourseVideoProvider = "youtube" | "vimeo";

@@ -31,6 +31,7 @@ export function AdminShell({
   items.push({ label: "Events", href: "/manage/events", icon: Calendar });
   if (isAdmin) items.push({ label: "Courses", href: "/admin/courses", icon: BookOpen });
   if (isAdmin) items.push({ label: "Course reviews", href: "/admin/courses/review", icon: ClipboardCheck });
+  if (isAdmin) items.push({ label: "Course revenue", href: "/admin/courses/revenue", icon: CreditCard });
   if (isAdmin) items.push({ label: "Plans", href: "/admin/plans", icon: Tag });
   if (isAdmin) items.push({ label: "Marketplace", href: "/admin/marketplace", icon: Briefcase });
   if (isAdmin) items.push({ label: "Verifications", href: "/admin/verifications", icon: ShieldCheck });

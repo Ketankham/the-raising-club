@@ -66,6 +66,10 @@ export interface ManagedCourseRow {
   reviewStatus: string;
   reviewNote: string | null;
   submittedAt: string | null;
+  isFree: boolean;
+  priceCents: number;
+  proposedIsFree: boolean | null;
+  proposedPriceCents: number | null;
   isFeatured: boolean;
   chapterCount: number;
   moduleCount: number;
@@ -83,6 +87,7 @@ export async function listManagedCourses(
     .from("courses")
     .select(
       `id, slug, title, status, is_featured, org_id, host_name, audience, review_status, review_note, submitted_at,
+       is_free, price_cents, proposed_is_free, proposed_price_cents,
        course_chapters ( id ),
        course_modules ( id ),
        course_enrollments ( id )`,
@@ -104,6 +109,10 @@ export async function listManagedCourses(
     reviewStatus: c.review_status ?? "none",
     reviewNote: c.review_note ?? null,
     submittedAt: c.submitted_at ?? null,
+    isFree: c.is_free ?? true,
+    priceCents: c.price_cents ?? 0,
+    proposedIsFree: c.proposed_is_free ?? null,
+    proposedPriceCents: c.proposed_price_cents ?? null,
     isFeatured: c.is_featured,
     chapterCount: (c.course_chapters ?? []).length,
     moduleCount: (c.course_modules ?? []).length,
@@ -339,7 +348,9 @@ export async function getCourseReviewMeta(id: string): Promise<CourseReviewMeta 
   const supabase = await createClient();
   const { data } = await supabase
     .from("courses")
-    .select("slug, org_id, host_name, review_status, review_note, submitted_at")
+    .select(
+      "slug, org_id, host_name, review_status, review_note, submitted_at, proposed_is_free, proposed_price_cents, organizations ( course_commission_pct )",
+    )
     .eq("id", id)
     .maybeSingle();
   if (!data) return null;
@@ -350,5 +361,11 @@ export async function getCourseReviewMeta(id: string): Promise<CourseReviewMeta 
     reviewNote: data.review_note ?? null,
     submittedAt: data.submitted_at ?? null,
     slug: data.slug,
+    commissionPct: (() => {
+      const o: any = Array.isArray((data as any).organizations) ? (data as any).organizations[0] : (data as any).organizations;
+      return o?.course_commission_pct != null ? Number(o.course_commission_pct) : null;
+    })(),
+    proposedIsFree: (data as any).proposed_is_free ?? null,
+    proposedPriceCents: (data as any).proposed_price_cents ?? null,
   };
 }

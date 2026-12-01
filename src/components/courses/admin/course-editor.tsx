@@ -102,6 +102,7 @@ export function CourseEditor({
   taxonomy,
   mode = "admin",
   review = null,
+  agreementAccepted = true,
 }: {
   initial: CourseEditorInput;
   taxonomy: CourseTaxonomy;
@@ -109,6 +110,8 @@ export function CourseEditor({
   mode?: "admin" | "org";
   /** Ownership + review state (org courses). */
   review?: CourseReviewMeta | null;
+  /** Org owner accepted the current Course Partner Agreement (needed to price). */
+  agreementAccepted?: boolean;
 }) {
   const router = useRouter();
   const isOrgMode = mode === "org";
@@ -300,6 +303,18 @@ export function CourseEditor({
                 <label className="flex items-center gap-2 text-sm font-medium text-ink">
                   <input type="checkbox" checked={course.isFree} onChange={(e) => patch({ isFree: e.target.checked })} /> Free course
                 </label>
+                )}
+                {isOrgMode && (
+                  <OrgPriceFields
+                    isFree={course.audience === "org_members" ? true : course.isFree}
+                    priceCents={course.priceCents}
+                    membersOnly={course.audience === "org_members"}
+                    commissionPct={review?.commissionPct ?? null}
+                    live={isLive}
+                    pending={review?.proposedIsFree != null ? { isFree: review.proposedIsFree, priceCents: review.proposedPriceCents ?? 0 } : null}
+                    locked={!agreementAccepted}
+                    onChange={(isFree, priceCents) => patch({ isFree, priceCents })}
+                  />
                 )}
                 {!isOrgMode && !course.isFree && (
                   <>
@@ -724,6 +739,93 @@ function ReviewBanner({ review, isLive, isOrgMode }: { review: CourseReviewMeta;
     <div role="status" className={`mb-5 rounded-2xl ${tone} px-5 py-4`}>
       <p className="text-sm font-semibold text-ink">{title}<span className="font-normal text-ink-soft">{by}</span></p>
       <p className="mt-0.5 whitespace-pre-line text-sm text-ink-soft">{body}</p>
+    </div>
+  );
+}
+
+const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
+
+/** Org authors: free or a USD price ($5–$500), with what they'll receive per sale. */
+function OrgPriceFields({
+  isFree,
+  priceCents,
+  membersOnly,
+  commissionPct,
+  live,
+  pending,
+  locked = false,
+  onChange,
+}: {
+  isFree: boolean;
+  priceCents: number;
+  membersOnly: boolean;
+  commissionPct: number | null;
+  live: boolean;
+  pending: { isFree: boolean; priceCents: number } | null;
+  /** No accepted partner agreement: the course can't be made paid. */
+  locked?: boolean;
+  onChange: (isFree: boolean, priceCents: number) => void;
+}) {
+  const [dollars, setDollars] = useState(priceCents ? String(priceCents / 100) : "");
+  const cents = Math.round(Number(dollars || 0) * 100);
+  const valid = cents >= 500 && cents <= 50000;
+  const fee = commissionPct ?? 20;
+  const youGet = Math.round(cents * (1 - fee / 100));
+
+  return (
+    <div className="w-full space-y-2">
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="flex items-center gap-2 text-sm font-medium text-ink">
+          <input
+            type="checkbox"
+            checked={isFree}
+            disabled={membersOnly || (locked && isFree)}
+            onChange={(e) => onChange(e.target.checked, e.target.checked ? 0 : cents)}
+          />
+          Free course
+        </label>
+        {!isFree && (
+          <label className="block">
+            <span className="mb-1 block text-sm font-semibold text-ink">Price (USD)</span>
+            <span className="relative block">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-soft">$</span>
+              <input
+                type="number"
+                min={5}
+                max={500}
+                step="0.01"
+                inputMode="decimal"
+                className={`${inputCls} w-36 pl-6`}
+                value={dollars}
+                onChange={(e) => {
+                  setDollars(e.target.value);
+                  onChange(false, Math.round(Number(e.target.value || 0) * 100));
+                }}
+              />
+            </span>
+          </label>
+        )}
+      </div>
+      {membersOnly && <p className="text-xs text-ink-soft">Members-only courses are always free.</p>}
+      {locked && !membersOnly && (
+        <p className="text-xs text-ink-soft">
+          To charge for courses, your organization&apos;s owner needs to accept the Course Partner Agreement on the Courses page.
+        </p>
+      )}
+      {!isFree && (
+        <p className={`text-xs ${valid ? "text-ink-soft" : "text-red-600"}`}>
+          {valid
+            ? `Learners pay ${usd(cents)}. After The Raising Club's ${fee}% fee you receive ${usd(youGet)} per sale, paid out by our team. Refunds within 48 hours come off your balance.`
+            : "Enter a price between $5 and $500."}
+        </p>
+      )}
+      {live && (
+        <p className="text-xs text-ink-soft">
+          {pending
+            ? `Price change to ${pending.isFree ? "free" : usd(pending.priceCents)} is waiting for approval — learners still see the current price.`
+            : "Changing the price of a live course needs our approval; the current price stays until then."}
+        </p>
+      )}
     </div>
   );
 }

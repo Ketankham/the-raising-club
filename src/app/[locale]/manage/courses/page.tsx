@@ -2,6 +2,9 @@ import Link from "next/link";
 import { BookPlus } from "lucide-react";
 import { requireOrgCourseAuthor } from "@/lib/guards";
 import { listManagedCourses } from "@/lib/courses/admin";
+import { getAgreementStatus } from "@/lib/courses/agreement";
+import { getOrgEarnings } from "@/lib/courses/revenue";
+import { AgreementGate } from "@/components/courses/admin/agreement-gate";
 
 const REVIEW_LABEL: Record<string, { text: string; cls: string }> = {
   none: { text: "Not submitted", cls: "bg-lavender" },
@@ -15,7 +18,16 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", published: "Live"
 /** Org authors: their organization's courses. */
 export default async function ManageCoursesPage() {
   const { orgs } = await requireOrgCourseAuthor();
-  const courses = await listManagedCourses({ orgIds: orgs.map((o) => o.id) });
+  const [courses, statuses, earnings] = await Promise.all([
+    listManagedCourses({ orgIds: orgs.map((o) => o.id) }),
+    Promise.all(orgs.map((o) => getAgreementStatus(o.id))),
+    Promise.all(orgs.map((o) => getOrgEarnings(o.id))),
+  ]);
+  const pending = orgs
+    .map((o, i) => ({ org: o, status: statuses[i] }))
+    .filter((x) => !x.status.accepted && x.status.agreement);
+  const canCreate = pending.length < orgs.length;
+  const shown = earnings.filter((e): e is NonNullable<typeof e> => !!e && (e.paidRegistrations > 0 || e.paidOutCents !== 0));
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -26,13 +38,36 @@ export default async function ManageCoursesPage() {
             Create courses for {orgs.length === 1 ? orgs[0].name : "your organizations"}. Our team reviews each one before it goes live.
           </p>
         </div>
-        <Link
-          href="/manage/courses/new"
-          className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary/90"
-        >
-          <BookPlus size={16} /> Create course
-        </Link>
+        {canCreate && (
+          <Link
+            href="/manage/courses/new"
+            className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary/90"
+          >
+            <BookPlus size={16} /> Create course
+          </Link>
+        )}
       </div>
+
+      {pending.map(({ org, status }) => (
+        <AgreementGate
+          key={org.id}
+          orgId={org.id}
+          orgName={org.name}
+          agreement={status.agreement!}
+          commissionPct={status.commissionPct}
+          isOwner={status.isOwner}
+          latest={status.latest}
+        />
+      ))}
+
+      {shown.map((e) => (
+        <section key={e.orgId} aria-label="Earnings" className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Stat label="Paid enrollments" value={String(e.paidRegistrations)} />
+          <Stat label={`Your share (after ${e.commissionPct}% fee, net of refunds)`} value={formatUsd(e.orgShareCents)} />
+          <Stat label="Paid out to you" value={formatUsd(e.paidOutCents)} />
+          <Stat label="Balance owed to you" value={formatUsd(e.orgShareCents - e.paidOutCents)} highlight />
+        </section>
+      ))}
 
       {courses.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-ink/15 bg-white/50 p-12 text-center">
@@ -41,7 +76,7 @@ export default async function ManageCoursesPage() {
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-black/5 bg-white shadow-sm">
-          <table className="w-full min-w-[640px] text-sm">
+          <table className="w-full min-w-[720px] text-sm">
             <thead className="bg-cream/60 text-left text-xs font-semibold uppercase text-ink-soft">
               <tr>
                 <th className="px-4 py-3">Course</th>
@@ -49,6 +84,7 @@ export default async function ManageCoursesPage() {
                 <th className="px-4 py-3">Review</th>
                 <th className="px-4 py-3">Audience</th>
                 <th className="px-4 py-3">Learners</th>
+                <th className="px-4 py-3">Price</th>
                 <th className="px-4 py-3"></th>
               </tr>
             </thead>
@@ -64,6 +100,12 @@ export default async function ManageCoursesPage() {
                     </td>
                     <td className="px-4 py-3 text-ink-soft">{c.audience === "org_members" ? "Members only" : "Public"}</td>
                     <td className="px-4 py-3 text-ink-soft">{c.enrollmentCount}</td>
+                    <td className="px-4 py-3 text-ink-soft">
+                      {c.isFree ? "Free" : formatUsd(c.priceCents)}
+                      {c.proposedIsFree != null && (
+                        <span className="block text-xs">→ {c.proposedIsFree ? "Free" : formatUsd(c.proposedPriceCents ?? 0)} pending</span>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
                       <Link href={`/courses/${c.slug}`} className="font-semibold text-[#5f7d3a] hover:underline">Preview</Link>
                       <span className="mx-2 text-ink-soft/40">·</span>
@@ -76,6 +118,19 @@ export default async function ManageCoursesPage() {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+function formatUsd(cents: number) {
+  return "$" + (cents / 100).toFixed(2);
+}
+
+function Stat({ label, value, highlight = false }: { label: string; value: string; highlight?: boolean }) {
+  return (
+    <div className={highlight ? "rounded-2xl bg-sage p-4" : "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5"}>
+      <p className="text-xs text-ink-soft">{label}</p>
+      <p className="font-display text-xl font-bold text-ink">{value}</p>
     </div>
   );
 }

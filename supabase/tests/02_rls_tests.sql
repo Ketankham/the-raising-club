@@ -17,6 +17,21 @@ begin
     return case when expect_fail then 'pass  ' else 'FAIL (' || sqlerrm || ')  ' end || label;
   end;
 end $$;
+-- Run an admin-only reporting RPC as the seeded admin (user d).
+create or replace function pg_temp.as_admin_balances()
+returns table (org_id uuid, net_cents bigint, commission_cents bigint, org_share_cents bigint, paid_out_cents bigint, balance_cents bigint)
+language plpgsql as $$
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000d', true);
+  return query select b.org_id, b.net_cents, b.commission_cents, b.org_share_cents, b.paid_out_cents, b.balance_cents from admin_org_balances() b;
+end $$;
+create or replace function pg_temp.as_admin_revenue()
+returns table (course_id uuid, paid_registrations bigint, gross_cents bigint, refunded_cents bigint)
+language plpgsql as $$
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000d', true);
+  return query select r.course_id, r.paid_registrations, r.gross_cents, r.refunded_cents from admin_course_revenue() r;
+end $$;
 create or replace function pg_temp.v(label text, ok boolean) returns text language sql as
   $$ select case when ok then 'pass  ' else 'FAIL  ' end || label $$;
 
@@ -87,8 +102,15 @@ select pg_temp.t('ATTACK org not enabled creates course',  '00000000-0000-0000-0
 select pg_temp.t('ATTACK org enables itself (ignored)',     '00000000-0000-0000-0000-00000000000b', $q$update organizations set can_author_courses=true where id='10000000-0000-0000-0000-000000000001'$q$, false);
 select pg_temp.v('  ...still not enabled', (select not can_author_courses from organizations where id='10000000-0000-0000-0000-000000000001'));
 select pg_temp.t('legit: platform admin enables org',       '00000000-0000-0000-0000-00000000000d', $q$update organizations set can_author_courses=true, course_author_enabled_at=now() where id='10000000-0000-0000-0000-000000000001'$q$, false);
-select pg_temp.t('legit: org owner creates course (paid+featured+published requested)', '00000000-0000-0000-0000-00000000000b', $q$insert into courses(id,slug,title,org_id,created_by,status,is_free,price_cents,is_featured) values ('29000000-0000-0000-0000-000000000001','org-c','Org Course','10000000-0000-0000-0000-000000000001',auth.uid(),'published',false,9900,true) returning id$q$, false);
-select pg_temp.v('  ...forced to free draft, not featured, host = org', (select status='draft' and is_free and price_cents=0 and not is_featured and host_name='Victim Org' from courses where id='29000000-0000-0000-0000-000000000001'));
+select pg_temp.t('ATTACK create course before accepting agreement', '00000000-0000-0000-0000-00000000000b', $q$insert into courses(slug,title,org_id,created_by) values ('pre','pre','10000000-0000-0000-0000-000000000001',auth.uid())$q$, true);
+select pg_temp.t('ATTACK forge an agreement acceptance',     '00000000-0000-0000-0000-00000000000b', $q$insert into org_agreement_acceptances(org_id,version,body_sha256,commission_pct,accepted_by) select '10000000-0000-0000-0000-000000000001', version, body_sha256, 20, auth.uid() from partner_agreement_versions where is_current$q$, true);
+-- The accept server action writes evidence with the service role:
+insert into org_agreement_acceptances (org_id, version, body_sha256, commission_pct, accepted_by, ip_address)
+  select '10000000-0000-0000-0000-000000000001', version, body_sha256, 20, '00000000-0000-0000-0000-00000000000b', '203.0.113.7'
+  from partner_agreement_versions where is_current;
+select pg_temp.v('  ...agreement current after owner accepts', (select org_has_current_agreement('10000000-0000-0000-0000-000000000001')));
+select pg_temp.t('legit: org owner creates course (featured+published requested)', '00000000-0000-0000-0000-00000000000b', $q$insert into courses(id,slug,title,org_id,created_by,status,is_featured) values ('29000000-0000-0000-0000-000000000001','org-c','Org Course','10000000-0000-0000-0000-000000000001',auth.uid(),'published',true) returning id$q$, false);
+select pg_temp.v('  ...forced to draft, not featured, host = org', (select status='draft' and is_free and not is_featured and host_name='Victim Org' from courses where id='29000000-0000-0000-0000-000000000001'));
 select pg_temp.t('ATTACK create course for another org',    '00000000-0000-0000-0000-00000000000b', $q$insert into courses(slug,title,org_id,created_by) values ('o2','o2','10000000-0000-0000-0000-000000000002',auth.uid())$q$, true);
 select pg_temp.t('ATTACK non-enabled org owner',            '00000000-0000-0000-0000-00000000000f', $q$insert into courses(slug,title,org_id,created_by) values ('o3','o3','10000000-0000-0000-0000-000000000002',auth.uid())$q$, true);
 select pg_temp.t('legit: author adds a chapter + module',   '00000000-0000-0000-0000-00000000000b', $q$insert into course_chapters(id,course_id,title) values ('29100000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','Ch'); insert into course_modules(id,course_id,chapter_id,title,body) values ('29200000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','29100000-0000-0000-0000-000000000001','M','<p>x</p>')$q$, false);
@@ -128,6 +150,38 @@ select pg_temp.t('ATTACK upload into another org folder',   '00000000-0000-0000-
 select pg_temp.t('ATTACK upload to non-uuid folder',        '00000000-0000-0000-0000-00000000000b', $q$insert into storage.objects(bucket_id,name) values ('org-branding','public/x.png')$q$, true);
 select pg_temp.t('ATTACK staff (non-admin) replaces logo',  '00000000-0000-0000-0000-00000000000e', $q$update storage.objects set name='10000000-0000-0000-0000-000000000001/logo2.png' where bucket_id='org-branding'$q$, false);
 select pg_temp.v('  ...logo object untouched', (select count(*)=1 from storage.objects where bucket_id='org-branding' and name='10000000-0000-0000-0000-000000000001/logo.png'));
+-- ---------------------------------------------------------------------------
+-- Org course pricing, sales ledger, payouts (0052)
+-- ---------------------------------------------------------------------------
+select pg_temp.t('legit: author creates priced draft ($49)', '00000000-0000-0000-0000-00000000000b', $q$insert into courses(id,slug,title,org_id,created_by,is_free,price_cents) values ('29000000-0000-0000-0000-000000000002','paid-org','Paid Org Course','10000000-0000-0000-0000-000000000001',auth.uid(),false,4900)$q$, false);
+select pg_temp.v('  ...price kept on the draft', (select not is_free and price_cents=4900 and currency='usd' from courses where id='29000000-0000-0000-0000-000000000002'));
+select pg_temp.t('ATTACK price below $5',                   '00000000-0000-0000-0000-00000000000b', $q$update courses set price_cents=100 where id='29000000-0000-0000-0000-000000000002'$q$, true);
+select pg_temp.t('ATTACK paid members-only course',         '00000000-0000-0000-0000-00000000000b', $q$update courses set audience='org_members' where id='29000000-0000-0000-0000-000000000002'$q$, true);
+select pg_temp.t('ATTACK org sets its own commission (ignored)', '00000000-0000-0000-0000-00000000000b', $q$update organizations set course_commission_pct=0 where id='10000000-0000-0000-0000-000000000001'$q$, false);
+select pg_temp.v('  ...commission still 20%', (select course_commission_pct=20 from organizations where id='10000000-0000-0000-0000-000000000001'));
+select pg_temp.t('legit: admin approves the priced course', '00000000-0000-0000-0000-00000000000d', $q$update courses set status='published', review_status='approved', published_at=now() where id='29000000-0000-0000-0000-000000000002'$q$, false);
+select pg_temp.t('legit: author raises price on live course','00000000-0000-0000-0000-00000000000b', $q$update courses set price_cents=9900 where id='29000000-0000-0000-0000-000000000002'$q$, false);
+select pg_temp.v('  ...live price unchanged, $99 proposed, back in review', (select price_cents=4900 and proposed_price_cents=9900 and review_status='pending' and status='published' from courses where id='29000000-0000-0000-0000-000000000002'));
+-- A purchase (service-role style write) lands in the ledger with the 20% snapshot.
+insert into course_enrollments (user_id, course_id, status, amount_cents, currency, stripe_payment_intent_id, paid_at)
+  values ('00000000-0000-0000-0000-00000000000f','29000000-0000-0000-0000-000000000002','active',4900,'usd','pi_test_1',now());
+update organizations set course_commission_pct = 30 where id='10000000-0000-0000-0000-000000000001';
+select pg_temp.v('commission change voids the acceptance', (select not org_has_current_agreement('10000000-0000-0000-0000-000000000001')));
+select pg_temp.t('ATTACK re-price before re-accepting',     '00000000-0000-0000-0000-00000000000b', $q$update courses set status='draft' where id='29000000-0000-0000-0000-000000000002'; update courses set price_cents=5900 where id='29000000-0000-0000-0000-000000000002'$q$, true);
+select pg_temp.t('legit: free edits still allowed meanwhile','00000000-0000-0000-0000-00000000000b', $q$update courses set subtitle='New subtitle' where id='29000000-0000-0000-0000-000000000001'$q$, false);
+select pg_temp.v('ledger: sale recorded with org + 20% snapshot', (select org_id='10000000-0000-0000-0000-000000000001' and commission_pct=20 and amount_cents=4900 from course_sales where stripe_payment_intent_id='pi_test_1'));
+select pg_temp.v('admin balance: $49 net, $9.80 fee, $39.20 owed', (select net_cents=4900 and commission_cents=980 and org_share_cents=3920 and balance_cents=3920 from pg_temp.as_admin_balances() where org_id='10000000-0000-0000-0000-000000000001'));
+select pg_temp.t('legit: admin records a $39.20 payout',    '00000000-0000-0000-0000-00000000000d', $q$insert into org_payouts(org_id,amount_cents,reference) values ('10000000-0000-0000-0000-000000000001',3920,'ACH-1')$q$, false);
+update course_enrollments set status='cancelled', refunded_amount_cents=4900, cancelled_at=now() where stripe_payment_intent_id='pi_test_1';
+select pg_temp.v('refund after payout: balance goes to -$39.20', (select net_cents=0 and paid_out_cents=3920 and balance_cents=-3920 from pg_temp.as_admin_balances() where org_id='10000000-0000-0000-0000-000000000001'));
+select pg_temp.v('per-course revenue: 1 paid registration, $49 gross, $49 refunded', (select paid_registrations=1 and gross_cents=4900 and refunded_cents=4900 from pg_temp.as_admin_revenue() where course_id='29000000-0000-0000-0000-000000000002'));
+select pg_temp.t('ATTACK non-admin reads revenue report',   '00000000-0000-0000-0000-00000000000b', $q$select * from admin_course_revenue()$q$, true);
+select pg_temp.t('legit: org admins read their acceptance record', '00000000-0000-0000-0000-00000000000b', $q$do $d$ begin if not exists (select 1 from org_agreement_acceptances where ip_address='203.0.113.7') then raise exception 'missing'; end if; end $d$$q$, false);
+select pg_temp.t('ATTACK outsider reads acceptance records', '00000000-0000-0000-0000-00000000000a', $q$do $d$ begin if exists (select 1 from org_agreement_acceptances) then raise exception 'visible'; end if; end $d$$q$, false);
+select pg_temp.t('ATTACK non-admin reads sales ledger',     '00000000-0000-0000-0000-00000000000b', $q$do $d$ begin if exists (select 1 from course_sales) then raise exception 'visible'; end if; end $d$$q$, false);
+select pg_temp.t('ATTACK org records its own payout',       '00000000-0000-0000-0000-00000000000b', $q$insert into org_payouts(org_id,amount_cents) values ('10000000-0000-0000-0000-000000000001',100000)$q$, true);
+select pg_temp.t('legit: org owner sees own earnings',      '00000000-0000-0000-0000-00000000000b', $q$do $d$ begin if org_course_earnings('10000000-0000-0000-0000-000000000001') is null then raise exception 'none'; end if; end $d$$q$, false);
+select pg_temp.t('ATTACK outsider reads org earnings',      '00000000-0000-0000-0000-00000000000a', $q$select org_course_earnings('10000000-0000-0000-0000-000000000001')$q$, true);
 -- Trusted definer paths must still work through the guards.
 insert into course_quizzes (id, course_id, pass_threshold) values ('23000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000002',60);
 insert into course_quiz_questions (id, course_id, quiz_id, prompt) values ('24000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000002','23000000-0000-0000-0000-000000000001','Q');

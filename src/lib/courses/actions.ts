@@ -31,11 +31,19 @@ export async function startCourseCheckout(courseId: string, slug: string): Promi
 
   const { data: course } = await supabase
     .from("courses")
-    .select("id, title, price_cents, currency, is_free")
+    .select("id, title, price_cents, currency, is_free, status, org_id")
     .eq("id", courseId)
     .maybeSingle();
-  if (!course) return { ok: false, reason: "error", message: "Course not found" };
+  if (!course || course.status !== "published") return { ok: false, reason: "error", message: "Course not found" };
   if (course.is_free || !course.price_cents) return { ok: false, reason: "free" };
+  // A partner org's course is only sold while its owner's acceptance of the
+  // current Course Partner Agreement (and fee) is on record (0053).
+  if (course.org_id) {
+    const { data: sellable } = await supabase.rpc("org_has_current_agreement", { target_org: course.org_id });
+    if (sellable !== true) {
+      return { ok: false, reason: "error", message: "This course isn't available for purchase right now." };
+    }
+  }
 
   const { data: existing } = await supabase
     .from("course_enrollments")

@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type ReactNode } from "react";
 import { OrgCourseAuthoringToggle } from "./org-course-authoring-toggle";
+import { OrgCommissionEditor } from "./org-commission-editor";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, UserX, UserCheck, KeyRound, Copy } from "lucide-react";
@@ -228,6 +229,12 @@ export function AdminUserDetailView({ user, plans }: { user: AdminUserDetail; pl
               orgId={user.organization.id}
               orgName={user.organization.name}
               initial={user.organization.canAuthorCourses}
+            />
+            <OrgCommissionEditor
+              orgId={user.organization.id}
+              initialPct={user.organization.commissionPct}
+              accepted={user.organization.agreementAccepted}
+              latest={user.organization.latestAcceptance}
             />
           </Card>
         )}
