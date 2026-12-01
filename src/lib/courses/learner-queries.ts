@@ -1,4 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { fetchCourseContent } from "./content";
+import { sanitizeRichHtml } from "@/lib/sanitize-html";
 import type { CourseVideoProvider } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -58,6 +61,9 @@ export interface LearnerCourse {
   skipToCertEnabled: boolean;
   isFree: boolean;
   priceCents: number;
+  /** Organization offering the course (null = The Raising Club). */
+  hostName: string | null;
+  membersOnly: boolean;
   skills: { id: string; label: string }[];
   chapters: LearnerChapter[];
   hasQuiz: boolean;
@@ -79,14 +85,14 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
     .select(
       `id, slug, title, subtitle, summary, description, cover_image_url, intro_video_provider,
        intro_video_url, age_min_months, age_max_months, estimated_learning_minutes, mode,
-       skip_to_cert_enabled, status, is_free, price_cents,
+       skip_to_cert_enabled, status, is_free, price_cents, host_name, audience,
        course_skills ( skills ( id, label ) ),
        course_quizzes ( id ),
        course_chapters (
          id, title, summary, position,
          course_modules (
-           id, title, body, video_provider, video_url, est_minutes, position,
-           course_module_resources ( id, label, kind, url, file_path, position ),
+           id, title, video_provider, est_minutes, position,
+           course_module_resources ( id, label, kind, position ),
            course_revision_questions (
              id, prompt, position,
              course_revision_options ( id, body, explanation, is_recommended, position )
@@ -139,6 +145,9 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
     }
   }
 
+  // Gated content (bodies, video + resource links): null when locked.
+  const content = await fetchCourseContent(supabase, c.id);
+
   const chapters: LearnerChapter[] = (c.course_chapters ?? [])
     .sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0))
     .map((ch: any) => ({
@@ -152,13 +161,16 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
           return {
             id: m.id,
             title: m.title,
-            body: m.body,
+            body: sanitizeRichHtml(content?.get(m.id)?.body ?? ""),
             videoProvider: m.video_provider,
-            videoUrl: m.video_url,
+            videoUrl: content?.get(m.id)?.videoUrl ?? null,
             estMinutes: m.est_minutes,
             resources: (m.course_module_resources ?? [])
               .sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0))
-              .map((r: any) => ({ id: r.id, label: r.label, kind: r.kind, url: r.url, filePath: r.file_path })),
+              .map((r: any) => {
+                const link = content?.get(m.id)?.resources.get(r.id);
+                return { id: r.id, label: r.label, kind: r.kind, url: link?.url ?? null, filePath: link?.filePath ?? null };
+              }),
             revisionQuestion: rq
               ? {
                   id: rq.id,
@@ -189,6 +201,8 @@ export async function getCourseForLearner(slug: string): Promise<LearnerCourse |
     skipToCertEnabled: c.skip_to_cert_enabled,
     isFree: c.is_free ?? true,
     priceCents: c.price_cents ?? 0,
+    hostName: c.host_name ?? null,
+    membersOnly: c.audience === "org_members",
     skills: (c.course_skills ?? []).map((s: any) => s.skills).filter(Boolean).map((s: any) => ({ id: s.id, label: s.label })),
     chapters,
     hasQuiz: (c.course_quizzes ?? []).length > 0,
@@ -338,6 +352,8 @@ export interface CertificateView {
   signer2Name: string | null;
   signer2Title: string | null;
   footerDisclaimer: string | null;
+  /** Organization that offered the course (null = The Raising Club). */
+  hostName: string | null;
 }
 
 export async function getMyCertificate(slug: string): Promise<CertificateView | null> {
@@ -346,7 +362,7 @@ export async function getMyCertificate(slug: string): Promise<CertificateView | 
   if (!user) return null;
   const { data } = await supabase
     .from("certificates")
-    .select(`*, courses!inner ( slug )`)
+    .select(`*, courses!inner ( slug, host_name )`)
     .eq("user_id", user.id)
     .eq("courses.slug", slug)
     .maybeSingle();
@@ -365,6 +381,7 @@ export async function getMyCertificate(slug: string): Promise<CertificateView | 
     signer2Name: data.signer2_name,
     signer2Title: data.signer2_title,
     footerDisclaimer: data.footer_disclaimer,
+    hostName: (Array.isArray(data.courses) ? data.courses[0] : data.courses)?.host_name ?? null,
   };
 }
 
@@ -400,18 +417,25 @@ export async function getTeamCourseProgress(courseId: string): Promise<TeamMembe
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return [];
 
-  // Find the caller's orgs.
+  // Orgs the caller MANAGES (owner/admin) — team progress is a manager view.
   const { data: myMemberships } = await supabase
     .from("organization_members")
     .select("org_id")
     .eq("user_id", user.id)
-    .eq("status", "active");
+    .eq("status", "active")
+    .in("member_role", ["owner", "admin"]);
 
   if (!myMemberships?.length) return [];
   const orgIds = myMemberships.map((m: any) => m.org_id);
 
+  // Other members' enrollments/profiles are private under RLS, so (having just
+  // verified the caller manages these orgs) read them with the service role,
+  // scoped strictly to those orgs' active members.
+  const db = createAdminClient();
+  if (!db) return [];
+
   // All active peers (including self) in those orgs.
-  const { data: peers } = await supabase
+  const { data: peers } = await db
     .from("organization_members")
     .select("user_id")
     .in("org_id", orgIds)
@@ -421,7 +445,7 @@ export async function getTeamCourseProgress(courseId: string): Promise<TeamMembe
   const peerIds = [...new Set((peers as any[]).map((p) => p.user_id as string))];
 
   // Enrollments for those peers on this course.
-  const { data: enrollments } = await supabase
+  const { data: enrollments } = await db
     .from("course_enrollments")
     .select("id, user_id, status, course_module_progress ( module_id )")
     .in("user_id", peerIds)
@@ -432,20 +456,20 @@ export async function getTeamCourseProgress(courseId: string): Promise<TeamMembe
   const enrolledUserIds = (enrollments as any[]).map((e) => e.user_id as string);
 
   // Profile info for those enrolled peers.
-  const { data: profiles } = await supabase
+  const { data: profiles } = await db
     .from("profiles")
     .select("id, first_name, preferred_name, avatar_url")
     .in("id", enrolledUserIds);
 
   // Total module count for this course.
-  const { data: modules } = await supabase
+  const { data: modules } = await db
     .from("course_modules")
     .select("id, course_chapters!inner ( course_id )")
     .eq("course_chapters.course_id", courseId);
   const totalModules = modules?.length ?? 0;
 
   // Certificates held by these users for this course.
-  const { data: certs } = await supabase
+  const { data: certs } = await db
     .from("certificates")
     .select("user_id")
     .eq("course_id", courseId)

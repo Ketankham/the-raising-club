@@ -122,7 +122,11 @@ export async function GET(
 }
 
 function csvCell(value: string): string {
-  const v = value ?? "";
+  let v = String(value ?? "");
+  // CSV/formula injection: registrant-controlled text starting with = + - @
+  // (or a tab/CR that some apps strip first) is executed as a formula by
+  // Excel/Sheets. Prefix a single quote so it is shown as plain text.
+  if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`;
   return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 

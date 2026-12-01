@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/guards";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveBillingSubject } from "@/lib/billing/subject";
 
 type Result = { ok: true } | { ok: false; error: string };
@@ -60,7 +61,7 @@ export async function assignPlanManually(input: {
   });
   if (error) return { ok: false, error: error.message };
 
-  await supabase.rpc("recompute_entitlement", {
+  await createAdminClient()?.rpc("recompute_entitlement", {
     p_subject_type: subject.subjectType,
     p_subject_id: subject.subjectId,
   });
@@ -84,7 +85,7 @@ export async function revokeUserPlan(userPlanId: string, userIdForRevalidate?: s
     .eq("id", userPlanId);
   if (error) return { ok: false, error: error.message };
 
-  await supabase.rpc("recompute_entitlement", {
+  await createAdminClient()?.rpc("recompute_entitlement", {
     p_subject_type: row.subject_type,
     p_subject_id: row.subject_id,
   });
@@ -109,7 +110,7 @@ export async function extendUserPlan(userPlanId: string, endsAt: string, userIdF
   const { error } = await supabase.from("user_plans").update(patch).eq("id", userPlanId);
   if (error) return { ok: false, error: error.message };
 
-  await supabase.rpc("recompute_entitlement", {
+  await createAdminClient()?.rpc("recompute_entitlement", {
     p_subject_type: row.subject_type,
     p_subject_id: row.subject_id,
   });

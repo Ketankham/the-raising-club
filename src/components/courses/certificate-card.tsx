@@ -38,6 +38,7 @@ export function CertificateCard({
           <p className="mt-2 font-serif text-4xl italic text-ink sm:text-5xl">{cert.recipientName}</p>
           <p className="mt-4 text-sm text-ink-soft">has successfully fulfilled the requirements and completed the course</p>
           <p className="mt-3 font-display text-2xl font-bold text-ink">{cert.courseTitle}</p>
+          {cert.hostName && <p className="mt-2 text-sm text-ink-soft">Offered by {cert.hostName}</p>}
         </div>
 
         <div className="mx-auto mt-9 grid max-w-xl grid-cols-2 gap-y-2 text-xs text-ink-soft">

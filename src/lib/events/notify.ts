@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -57,7 +58,8 @@ export async function emitRegistrationConfirmed(
   try {
     const built = await eventNotifVars(client, eventId);
     if (!built) return;
-    await client.rpc("create_notification", {
+    // create_notification is service-role only (0048 §14).
+    await (createAdminClient() ?? client).rpc("create_notification", {
       p_user_id: userId,
       p_type_key: "event.registration_confirmed",
       p_vars: built.vars,
@@ -81,7 +83,8 @@ export async function emitRegistrationCancelled(
   try {
     const built = await eventNotifVars(client, eventId);
     if (!built) return;
-    await client.rpc("create_notification", {
+    // create_notification is service-role only (0048 §14).
+    await (createAdminClient() ?? client).rpc("create_notification", {
       p_user_id: userId,
       p_type_key: "event.cancelled",
       p_vars: built.vars,

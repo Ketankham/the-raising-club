@@ -1,5 +1,6 @@
 "use client";
 
+import { sanitizeRichHtml } from "@/lib/sanitize-html";
 import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import {
@@ -155,7 +156,7 @@ export function CoursePlayer({
               {current.body && (
                 <div
                   className="prose prose-sm mt-4 max-w-none text-ink"
-                  dangerouslySetInnerHTML={{ __html: current.body }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(current.body) }}
                 />
               )}
 

@@ -40,12 +40,14 @@ export async function publishReview(id: string): Promise<Result> {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { ok: false, error: "Not signed in" };
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("caregiver_reviews")
     .update({ is_published: true, status: "published" })
     .eq("id", id)
-    .eq("caregiver_user_id", user.id);
+    .eq("caregiver_user_id", user.id)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  if (!data?.length) return { ok: false, error: "Review not found." };
   revalidatePath("/profile/reviews");
   revalidatePath(`/profile/${user.id}`);
   return { ok: true };
@@ -56,12 +58,14 @@ export async function declineReview(id: string): Promise<Result> {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { ok: false, error: "Not signed in" };
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("caregiver_reviews")
     .update({ is_published: false, status: "declined" })
     .eq("id", id)
-    .eq("caregiver_user_id", user.id);
+    .eq("caregiver_user_id", user.id)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  if (!data?.length) return { ok: false, error: "Review not found." };
   revalidatePath("/profile/reviews");
   return { ok: true };
 }

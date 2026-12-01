@@ -15,14 +15,16 @@ type GeoState =
   | { status: "unavailable" };
 
 export function useGeolocation(): GeoState {
-  const [state, setState] = useState<GeoState>({ status: "idle" });
+  // Initial status is derived up front so the effect only subscribes (no
+  // synchronous setState inside the effect).
+  const [state, setState] = useState<GeoState>(() =>
+    typeof navigator === "undefined" || !navigator.geolocation
+      ? { status: "unavailable" }
+      : { status: "loading" },
+  );
 
   useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setState({ status: "unavailable" });
-      return;
-    }
-    setState({ status: "loading" });
+    if (typeof navigator === "undefined" || !navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setState({

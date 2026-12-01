@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { getMyOrgMembership } from "@/lib/org-context";
 
 export interface OrgProfileData {
   orgId: string;
@@ -22,13 +23,17 @@ export interface OrgProfileData {
 export async function getOrgProfileForUser(userId: string): Promise<OrgProfileData | null> {
   const supabase = await createClient();
 
-  // The org the user owns (onboarding creates the owner's org).
+  // The org the user belongs to via an ACTIVE membership (owners, plus staff
+  // and admins who joined by invite — owner_user_id only matched owners).
+  const membershipRow = await getMyOrgMembership(supabase);
+  if (!membershipRow) return null;
   const { data: org } = await supabase
     .from("organizations")
     .select("*")
-    .eq("owner_user_id", userId)
+    .eq("id", membershipRow.orgId)
     .maybeSingle();
   if (!org) return null;
+  void userId;
 
   const [profile, locations, membersCount, invites, jobs, membership] = await Promise.all([
     supabase.from("organization_profiles").select("*").eq("org_id", org.id).maybeSingle(),

@@ -1,9 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
+import { routing } from "@/i18n/routing";
 import { createClient } from "@/lib/supabase/server";
 import { emitNotification } from "@/lib/notifications/emit";
-import { runRiskScoreForUser } from "@/lib/authenticate/actions";
+import { runRiskScoreForUser } from "@/lib/authenticate/risk";
 import {
   FLOW_VERSION,
   getNextStep,
@@ -112,6 +114,42 @@ export async function startOnboarding(): Promise<ActionResult<{ currentStep: str
 }
 
 // ---------------------------------------------------------------------------
+// Input allowlists (server actions accept arbitrary client payloads)
+// ---------------------------------------------------------------------------
+const SELF_SERVE_ROLES: readonly string[] = ["parent", "caregiver", "organization"];
+
+type ProfileDetailsInput = {
+  first_name?: string;
+  last_name?: string;
+  preferred_name?: string;
+  phone?: string;
+  zip_code?: string;
+  lat?: number;
+  lng?: number;
+};
+
+/** Copy ONLY the user-editable profile fields, with basic type/length checks.
+ *  Spreading the client object let callers write any profiles column. */
+function pickProfileDetails(input: unknown): Record<string, string | number | null> {
+  const src = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const out: Record<string, string | number | null> = {};
+  for (const key of ["first_name", "last_name", "preferred_name", "phone", "zip_code"] as const) {
+    if (key in src) {
+      const v = src[key];
+      out[key] = typeof v === "string" ? v.trim().slice(0, 200) || null : null;
+    }
+  }
+  for (const key of ["lat", "lng"] as const) {
+    if (key in src) {
+      const v = src[key];
+      const limit = key === "lat" ? 90 : 180;
+      out[key] = typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= limit ? v : null;
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Select / change role
 // ---------------------------------------------------------------------------
 export async function selectRole(role: OnboardingRole): Promise<ActionResult<{ nextStep: string }>> {
@@ -120,6 +158,21 @@ export async function selectRole(role: OnboardingRole): Promise<ActionResult<{ n
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { ok: false, error: "No session" };
+
+  // Server actions are public endpoints: never trust the role argument. Only
+  // the three self-serve roles may be chosen ('admin' is platform-assigned).
+  if (!SELF_SERVE_ROLES.includes(role)) return { ok: false, error: "Invalid role" };
+
+  const { data: profileRow } = await supabase
+    .from("profiles")
+    .select("role, onboarding_completed_at")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (profileRow?.role === "admin") return { ok: false, error: "Invalid role" };
+  // Once onboarding is complete the role is fixed (it owns typed role data).
+  if (profileRow?.onboarding_completed_at && profileRow.role && profileRow.role !== role) {
+    return { ok: false, error: "Your account type can’t be changed after setup. Contact support if you need help." };
+  }
 
   const { data: current } = await supabase
     .from("onboarding_progress")
@@ -130,7 +183,8 @@ export async function selectRole(role: OnboardingRole): Promise<ActionResult<{ n
   const roleChanged = current?.role && current.role !== role;
 
   // Update role on both tables. A role change resets role-specific progress.
-  await supabase.from("profiles").update({ role }).eq("id", user.id);
+  const { error: roleErr } = await supabase.from("profiles").update({ role }).eq("id", user.id);
+  if (roleErr) return { ok: false, error: roleErr.message };
 
   const update: Record<string, unknown> = {
     role,
@@ -186,15 +240,7 @@ export async function saveAnswers(partial: OnboardingAnswers): Promise<ActionRes
 export async function createAccount(input: {
   email: string;
   password: string;
-  profile: {
-    first_name?: string;
-    last_name?: string;
-    preferred_name?: string;
-    phone?: string;
-    zip_code?: string;
-    lat?: number;
-    lng?: number;
-  };
+  profile: ProfileDetailsInput;
 }): Promise<ActionResult> {
   const supabase = await createClient();
   const {
@@ -220,7 +266,11 @@ export async function createAccount(input: {
   // the on_auth_user_updated trigger when the user confirms via /auth/confirm.
   const { error: profileError } = await supabase
     .from("profiles")
-    .update({ ...input.profile, email: input.email, registered_at: new Date().toISOString() })
+    .update({
+      ...pickProfileDetails(input.profile),
+      email: String(input.email).trim().slice(0, 254),
+      registered_at: new Date().toISOString(),
+    })
     .eq("id", user.id);
   if (profileError) return { ok: false, error: profileError.message };
 
@@ -231,22 +281,14 @@ export async function createAccount(input: {
 // Update profile details on a revisit of the profile step (account exists).
 // No auth changes — email/password stay as they are.
 // ---------------------------------------------------------------------------
-export async function updateProfileDetails(profile: {
-  first_name?: string;
-  last_name?: string;
-  preferred_name?: string;
-  phone?: string;
-  zip_code?: string;
-  lat?: number;
-  lng?: number;
-}): Promise<ActionResult> {
+export async function updateProfileDetails(profile: ProfileDetailsInput): Promise<ActionResult> {
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { ok: false, error: "No session" };
 
-  const { error } = await supabase.from("profiles").update(profile).eq("id", user.id);
+  const { error } = await supabase.from("profiles").update(pickProfileDetails(profile)).eq("id", user.id);
   if (error) return { ok: false, error: error.message };
   return { ok: true };
 }
@@ -275,12 +317,19 @@ export async function completeStep(
   const completedSteps = Array.from(new Set([...state.completedSteps, currentSlug]));
 
   if (isFinalStep(ctx, currentSlug)) {
+    // Already completed (completion screen auto-persists on arrival, and the
+    // button / a refresh may call again): don't re-promote — the parent branch
+    // delete-then-inserts children, which would churn child ids.
+    if (state.onboardingCompletedAt) {
+      return { ok: true, data: { nextStep: null, completed: true } };
+    }
+
     // Promote everything collected in `answers` into the typed role tables.
     const promote = await promoteOnboardingData(supabase, user.id, state.role!, mergedAnswers);
     if (!promote.ok) return promote;
 
     const now = new Date().toISOString();
-    await supabase
+    const { error: progressErr } = await supabase
       .from("onboarding_progress")
       .update({
         answers: mergedAnswers,
@@ -290,7 +339,12 @@ export async function completeStep(
         completed_at: now,
       })
       .eq("user_id", user.id);
-    await supabase.from("profiles").update({ onboarding_completed_at: now }).eq("id", user.id);
+    if (progressErr) return { ok: false, error: progressErr.message };
+    const { error: completeErr } = await supabase
+      .from("profiles")
+      .update({ onboarding_completed_at: now })
+      .eq("id", user.id);
+    if (completeErr) return { ok: false, error: completeErr.message };
     // Nudge paid-work caregivers to get verified (fail-soft — never blocks completion)
     if (state.role === "caregiver" && mergedAnswers.caregiverIntents?.includes("paid_work")) {
       emitNotification({ typeKey: "caregiver.verify_prompt", userId: user.id, link: "/profile#verify" }).catch(() => {});
@@ -305,9 +359,11 @@ export async function completeStep(
         .select("first_name, last_name, email")
         .eq("id", user.id)
         .single();
-      if (p?.first_name && p?.email) {
+      // Only score with a real DOB — a placeholder date produces a meaningless
+      // (and possibly wrong-person) identity match.
+      if (p?.first_name && p?.email && mergedAnswers.dateOfBirth) {
         const toApiDob = (d: string) => { const [y, m, day] = d.split("-"); return `${day}-${m}-${y}`; };
-        const dob = mergedAnswers.dateOfBirth ? toApiDob(mergedAnswers.dateOfBirth as string) : "01-01-1990";
+        const dob = toApiDob(mergedAnswers.dateOfBirth as string);
         runRiskScoreForUser(user.id, {
           firstName: p.first_name as string,
           lastName:  (p.last_name as string | null) ?? "",
@@ -362,7 +418,7 @@ export async function resolveResume(): Promise<{ slug: string | null; status: On
 export async function signInWithPassword(input: {
   email: string;
   password: string;
-}): Promise<ActionResult> {
+}): Promise<ActionResult<{ locale: string }>> {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signInWithPassword(input);
   if (error) return { ok: false, error: error.message };
@@ -370,7 +426,7 @@ export async function signInWithPassword(input: {
   // Block deactivated accounts: sign them straight back out.
   const { data: profile } = await supabase
     .from("profiles")
-    .select("deactivated_at")
+    .select("deactivated_at, locale")
     .eq("id", data.user.id)
     .maybeSingle();
   if (profile?.deactivated_at) {
@@ -378,7 +434,15 @@ export async function signInWithPassword(input: {
     return { ok: false, error: "This account has been deactivated. Please contact support." };
   }
 
-  return { ok: true };
+  // Apply the saved language preference once, at sign-in, via next-intl's
+  // locale cookie. (The URL is otherwise the source of truth — see
+  // src/i18n/request.ts.)
+  const locale = routing.locales.includes(profile?.locale as "en" | "es")
+    ? (profile!.locale as string)
+    : routing.defaultLocale;
+  (await cookies()).set("NEXT_LOCALE", locale, { path: "/", maxAge: 60 * 60 * 24 * 365, sameSite: "lax" });
+
+  return { ok: true, data: { locale } };
 }
 
 // ---------------------------------------------------------------------------
@@ -396,17 +460,22 @@ async function promoteOnboardingData(
 ): Promise<ActionResult> {
   const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
   const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+  // Every write must succeed, or onboarding must NOT be marked complete.
+  const must = async (q: PromiseLike<{ error: { message: string } | null }>) => {
+    const { error } = await q;
+    if (error) throw new Error(error.message);
+  };
 
   try {
     if (role === "parent") {
-      await supabase.from("parent_profiles").upsert(
+      await must(supabase.from("parent_profiles").upsert(
         { user_id: userId, child_term: str(a.child_term), intents: arr<string>(a.parentIntents) },
         { onConflict: "user_id" },
-      );
-      await supabase.from("children").delete().eq("parent_user_id", userId);
+      ));
+      await must(supabase.from("children").delete().eq("parent_user_id", userId));
       const kids = arr<{ pet_name?: string; birth_month?: number; birth_year?: number }>(a.children);
       if (kids.length) {
-        await supabase.from("children").insert(
+        await must(supabase.from("children").insert(
           kids.map((k, i) => ({
             parent_user_id: userId,
             pet_name: k.pet_name ?? null,
@@ -414,13 +483,13 @@ async function promoteOnboardingData(
             birth_year: k.birth_year ?? null,
             position: i,
           })),
-        );
+        ));
       }
     }
 
     if (role === "caregiver") {
       // Hub row first (arrays FK to it). Trigger derives looking_for_paid_work.
-      await supabase.from("caregiver_profiles").upsert(
+      await must(supabase.from("caregiver_profiles").upsert(
         {
           user_id: userId,
           intents: arr<string>(a.caregiverIntents),
@@ -429,7 +498,7 @@ async function promoteOnboardingData(
           experience_level: str(a.experienceLevel),
         },
         { onConflict: "user_id" },
-      );
+      ));
 
       const replace = async (
         table: string,
@@ -437,11 +506,11 @@ async function promoteOnboardingData(
         values: string[],
         extra: (v: string) => Record<string, unknown> = () => ({}),
       ) => {
-        await supabase.from(table).delete().eq("user_id", userId);
+        await must(supabase.from(table).delete().eq("user_id", userId));
         if (values.length) {
-          await supabase
+          await must(supabase
             .from(table)
-            .insert(values.map((v) => ({ user_id: userId, [col]: v, ...extra(v) })));
+            .insert(values.map((v) => ({ user_id: userId, [col]: v, ...extra(v) }))));
         }
       };
 
@@ -454,19 +523,19 @@ async function promoteOnboardingData(
       }));
 
       if (a.educationLevel) {
-        await supabase
+        await must(supabase
           .from("caregiver_education")
-          .upsert({ user_id: userId, level: str(a.educationLevel) }, { onConflict: "user_id" });
+          .upsert({ user_id: userId, level: str(a.educationLevel) }, { onConflict: "user_id" }));
       }
       const certs = arr<string>(a.certifications);
-      await supabase.from("caregiver_certifications").delete().eq("user_id", userId);
+      await must(supabase.from("caregiver_certifications").delete().eq("user_id", userId));
       if (certs.length) {
-        await supabase
+        await must(supabase
           .from("caregiver_certifications")
-          .insert(certs.map((name) => ({ user_id: userId, name })));
+          .insert(certs.map((name) => ({ user_id: userId, name }))));
       }
 
-      await supabase.from("caregiver_availability").upsert(
+      await must(supabase.from("caregiver_availability").upsert(
         {
           user_id: userId,
           types: arr<string>(a.availabilityTypes),
@@ -474,11 +543,11 @@ async function promoteOnboardingData(
           openness: arr<string>(a.availabilityOpenness),
         },
         { onConflict: "user_id" },
-      );
+      ));
 
       // Light track community context (only present when not job-seeking).
       if (a.currentlyWorking !== undefined) {
-        await supabase.from("caregiver_community_context").upsert(
+        await must(supabase.from("caregiver_community_context").upsert(
           {
             user_id: userId,
             currently_working: Boolean(a.currentlyWorking),
@@ -489,11 +558,11 @@ async function promoteOnboardingData(
             context_note: str(a.contextNote),
           },
           { onConflict: "user_id" },
-        );
-        await supabase.from("caregiver_context_children").delete().eq("user_id", userId);
+        ));
+        await must(supabase.from("caregiver_context_children").delete().eq("user_id", userId));
         const cc = arr<{ pet_name?: string; birth_month?: number; birth_year?: number }>(a.contextChildren);
         if (cc.length) {
-          await supabase.from("caregiver_context_children").insert(
+          await must(supabase.from("caregiver_context_children").insert(
             cc.map((k, i) => ({
               user_id: userId,
               pet_name: k.pet_name ?? null,
@@ -501,7 +570,7 @@ async function promoteOnboardingData(
               birth_year: k.birth_year ?? null,
               position: i,
             })),
-          );
+          ));
         }
       }
     }
@@ -525,7 +594,7 @@ async function promoteOnboardingData(
 
       let orgId = existing?.id as string | undefined;
       if (orgId) {
-        await supabase.from("organizations").update(orgFields).eq("id", orgId);
+        await must(supabase.from("organizations").update(orgFields).eq("id", orgId));
       } else {
         const { data: inserted, error } = await supabase
           .from("organizations")
@@ -536,13 +605,13 @@ async function promoteOnboardingData(
         orgId = inserted.id as string;
       }
 
-      await supabase
+      await must(supabase
         .from("organization_members")
         .upsert(
           { org_id: orgId, user_id: userId, member_role: "owner", status: "active" },
           { onConflict: "org_id,user_id" },
-        );
-      await supabase.from("organization_profiles").upsert(
+        ));
+      await must(supabase.from("organization_profiles").upsert(
         {
           org_id: orgId,
           contact_role_title: str(a.contactRoleTitle),
@@ -550,7 +619,7 @@ async function promoteOnboardingData(
           intents: arr<string>(a.orgIntents),
         },
         { onConflict: "org_id" },
-      );
+      ));
     }
 
     return { ok: true };

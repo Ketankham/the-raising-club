@@ -51,7 +51,7 @@ export default async function LocaleLayout({
   params: Promise<{ locale: string }>;
 }>) {
   const { locale } = await params;
-  if (!routing.locales.includes(locale as any)) {
+  if (!(routing.locales as readonly string[]).includes(locale)) {
     notFound();
   }
 
@@ -68,17 +68,30 @@ export default async function LocaleLayout({
   let role: string | null = null;
   let unreadCount = 0;
   let onboardingIncomplete = false;
+  let canAuthorCourses = false;
   if (user) {
     const { data } = await supabase
       .from("profiles")
-      .select("role, registered_at, onboarding_completed_at")
+      .select("role, registered_at, onboarding_completed_at, deactivated_at")
       .eq("id", user.id)
       .maybeSingle();
-    if (data && (!user.is_anonymous || data.registered_at)) {
+    // Deactivated accounts get no app chrome (guards send them to /deactivated).
+    if (data && !data.deactivated_at && (!user.is_anonymous || data.registered_at)) {
       role = data.role ?? null;
       // Registered but hasn't finished onboarding → nudge them (register-first).
       onboardingIncomplete =
         !!role && role !== "admin" && !!data.registered_at && !data.onboarding_completed_at;
+    }
+    // Org owners/admins of an org enabled for course authoring get a sidebar entry.
+    if (role === "organization") {
+      const { count: authorOrgs } = await supabase
+        .from("organization_members")
+        .select("org_id, organizations!inner ( can_author_courses )", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .in("member_role", ["owner", "admin"])
+        .eq("organizations.can_author_courses", true);
+      canAuthorCourses = (authorOrgs ?? 0) > 0;
     }
     // Unread badge for the sidebar bell (cheap count; RLS scopes it to this user).
     const { count } = await supabase
@@ -103,11 +116,12 @@ export default async function LocaleLayout({
           {isBetaLocked() && !role && <BetaBanner />}
           {showOnboardingBanner && <OnboardingBanner />}
           <ErrorBoundary>
-            <AppFrame role={role} expanded={expanded} unreadCount={unreadCount}>
+            <AppFrame role={role} expanded={expanded} unreadCount={unreadCount} canAuthorCourses={canAuthorCourses}>
               {children}
             </AppFrame>
           </ErrorBoundary>
-          <FeedbackWidget />
+          {/* The feedback API requires a signed-in, non-anonymous user. */}
+          {user && !user.is_anonymous && <FeedbackWidget />}
         </NextIntlClientProvider>
       </body>
     </html>

@@ -1,6 +1,9 @@
 "use client";
 
-import { StepHeading, ErrorText, useAdvance } from "./ui";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { StepHeading, ErrorText } from "./ui";
+import { completeStep } from "@/lib/onboarding/actions";
 import type { OnboardingState } from "@/lib/onboarding/state";
 
 const CONTENT: Record<
@@ -48,8 +51,49 @@ const ORG_NEXT = [
   "Explore tools to support coverage and consistency",
 ];
 
+/**
+ * Onboarding is persisted the moment this screen is reached (not when the
+ * button is clicked) — otherwise closing the tab on "You're in!" left the user
+ * un-onboarded and, for organizations, with no org row. `completeStep` is
+ * idempotent once completed, so a retry/refresh is safe.
+ */
+function useFinalizeOnArrival(slug: string, alreadyComplete: boolean) {
+  const router = useRouter();
+  const [done, setDone] = useState(alreadyComplete);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const started = useRef(false);
+
+  const finalize = (thenNavigate: boolean) => {
+    setError(null);
+    start(async () => {
+      const res = await completeStep(slug);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setDone(true);
+      if (thenNavigate) router.push("/dashboard");
+    });
+  };
+
+  useEffect(() => {
+    if (alreadyComplete || started.current) return;
+    started.current = true;
+    finalize(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const proceed = () => {
+    if (done) router.push("/dashboard");
+    else finalize(true); // initial save failed — retry, then continue
+  };
+
+  return { proceed, pending: pending && !done, error };
+}
+
 export function CompletionStep({ slug, state }: { slug: string; state: OnboardingState }) {
-  const { advance, pending, error } = useAdvance(slug);
+  const { proceed, pending, error } = useFinalizeOnArrival(slug, !!state.onboardingCompletedAt);
   const base = CONTENT[slug] ?? CONTENT.complete;
 
   let title = base.title;
@@ -86,7 +130,7 @@ export function CompletionStep({ slug, state }: { slug: string; state: Onboardin
       <ErrorText>{error}</ErrorText>
       <button
         type="button"
-        onClick={() => advance()}
+        onClick={proceed}
         disabled={pending}
         className="rounded-full bg-yellow px-9 py-3 font-display font-semibold text-ink shadow-sm transition hover:brightness-95 disabled:opacity-50"
       >

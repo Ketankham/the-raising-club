@@ -22,6 +22,9 @@ export interface CourseListItem {
   approachId: string | null;
   moduleCount: number;
   skillIds: string[];
+  /** Organization that offers the course (null = The Raising Club). */
+  hostName: string | null;
+  membersOnly: boolean;
 }
 
 export type CourseContentType = "course" | "bundle";
@@ -54,6 +57,8 @@ export interface CatalogItem {
   currency: string;
   isFeatured: boolean;
   // course-only
+  hostName?: string | null;
+  membersOnly?: boolean;
   moduleCount?: number;
   estimatedLearningMinutes?: number | null;
   ageMinMonths?: number | null;
@@ -89,6 +94,8 @@ export async function listCatalog(filters: CourseFilters = {}): Promise<CatalogI
     compareAtPriceCents: c.compareAtPriceCents,
     currency: c.currency,
     isFeatured: c.isFeatured,
+    hostName: c.hostName,
+    membersOnly: c.membersOnly,
     moduleCount: c.moduleCount,
     estimatedLearningMinutes: c.estimatedLearningMinutes,
     ageMinMonths: c.ageMinMonths,
@@ -144,7 +151,7 @@ export async function listPublishedCourses(filters: CourseFilters = {}): Promise
     .select(
       `id, slug, title, summary, cover_image_url, care_type, age_min_months, age_max_months,
        is_free, price_cents, compare_at_price_cents, currency, is_featured,
-       estimated_learning_minutes, category_id, approach_id,
+       estimated_learning_minutes, category_id, approach_id, host_name, audience,
        course_modules ( id ), course_skills ( skill_id )`,
     )
     .eq("status", "published");
@@ -169,6 +176,8 @@ export async function listPublishedCourses(filters: CourseFilters = {}): Promise
     approachId: c.approach_id,
     moduleCount: (c.course_modules ?? []).length,
     skillIds: (c.course_skills ?? []).map((s: any) => s.skill_id),
+    hostName: c.host_name ?? null,
+    membersOnly: c.audience === "org_members",
   }));
 
   return items

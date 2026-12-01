@@ -39,7 +39,7 @@ export async function OrgHome({ userId, name }: { userId: string; name: string }
           <Panel title="Team" action={<Link href="/organization/team" className="text-sm font-medium text-primary hover:underline">Manage</Link>}>
             <p className="text-3xl font-bold text-ink">{members}</p>
             <p className="text-sm text-ink-soft">member{members === 1 ? "" : "s"}</p>
-            <Link href="/organization/team/invite" className="mt-3 inline-block text-sm font-medium text-primary hover:underline">Invite staff →</Link>
+            <Link href="/organization/team" className="mt-3 inline-block text-sm font-medium text-primary hover:underline">Invite staff →</Link>
           </Panel>
           <Panel title="Open roles" action={<Link href="/organization/roles" className="text-sm font-medium text-primary hover:underline">View</Link>}>
             <p className="text-3xl font-bold text-ink">{jobs}</p>

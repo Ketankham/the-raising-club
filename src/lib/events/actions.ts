@@ -9,6 +9,9 @@ import { createAccount } from "@/lib/onboarding/actions";
 import { FLOW_VERSION } from "@/lib/onboarding/flow";
 import { emitRegistrationConfirmed, emitRegistrationCancelled } from "./notify";
 import { refundEventRegistration } from "./refund";
+import { isBetaLocked } from "@/lib/beta";
+import { getLocale } from "next-intl/server";
+import { routing } from "@/i18n/routing";
 import type { RegistrationPayload } from "./types";
 
 export type ToggleSaveResult =
@@ -92,6 +95,8 @@ export async function startRegistrationAccount(input: {
   email: string;
   password: string;
 }): Promise<RegistrationAccountResult> {
+  // Beta lock (LIVE): no new accounts — same rule as the onboarding wizard.
+  if (isBetaLocked()) return { ok: false, error: "Sign-ups are paused during the beta. Please sign in instead." };
   const supabase = await createClient();
   let {
     data: { user },
@@ -117,7 +122,13 @@ export async function startRegistrationAccount(input: {
   if (!res.ok) return { ok: false, error: res.error };
 
   // Member by default ("Member Onboarding") — role-select is skipped.
-  await supabase.from("profiles").update({ role: "parent" }).eq("id", user.id);
+  // Only when no role was chosen yet — never overwrite an existing role.
+  const { error: roleErr } = await supabase
+    .from("profiles")
+    .update({ role: "parent" })
+    .eq("id", user.id)
+    .is("role", null);
+  if (roleErr) return { ok: false, error: roleErr.message };
 
   // Seed deferred onboarding so /onboarding/resume lands at `goals` (the account
   // step is already done and must not be shown again).
@@ -139,7 +150,47 @@ export async function startRegistrationAccount(input: {
 
 export type RegisterResult =
   | { ok: true; registrationId: string; status: string }
-  | { ok: false; reason: "unauthenticated" | "payment_required" | "already_registered" | "error"; message?: string };
+  | { ok: false; reason: "unauthenticated" | "payment_required" | "already_registered" | "full" | "error"; message?: string };
+
+
+const FULL_MESSAGE = "Sorry — this event is full.";
+
+/** Pre-check capacity for `childCount` more children / `adultCount` adults.
+ *  Returns the status to register with ('waitlisted' when full + waitlist on),
+ *  or null when full with no waitlist. The DB re-checks under a row lock
+ *  (0048 §8), so a race surfaces as EVENT_FULL from the insert. */
+async function capacityStatus(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  ev: { id: string; child_capacity: number | null; adult_capacity: number | null; waitlist_enabled: boolean },
+  childCount: number,
+  adultCount: number,
+): Promise<"ok" | "waitlisted" | null> {
+  let full = false;
+  if (ev.child_capacity != null && childCount > 0) {
+    const { data } = await supabase.rpc("event_confirmed_child_count", { target_event: ev.id });
+    if ((typeof data === "number" ? data : 0) + childCount > ev.child_capacity) full = true;
+  }
+  if (!full && ev.adult_capacity != null && adultCount > 0) {
+    const { data } = await supabase.rpc("event_active_adult_count", { target_event: ev.id });
+    if ((typeof data === "number" ? data : 0) + adultCount > ev.adult_capacity) full = true;
+  }
+  if (!full) return "ok";
+  return ev.waitlist_enabled ? "waitlisted" : null;
+}
+
+function isEventFullError(message: string | undefined): boolean {
+  return !!message && /EVENT_FULL/.test(message);
+}
+
+/** Locale prefix for absolute URLs (localePrefix 'as-needed'). */
+async function localePrefix(): Promise<string> {
+  try {
+    const locale = await getLocale();
+    return locale && locale !== routing.defaultLocale ? `/${locale}` : "";
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Create a registration (the end of the wizard). For now this is only called for
@@ -157,10 +208,13 @@ export async function createRegistration(payload: RegistrationPayload): Promise<
 
   const { data: ev } = await supabase
     .from("events")
-    .select("id, price_model, price_cents, requires_approval")
+    .select("id, status, price_model, price_cents, requires_approval, child_capacity, adult_capacity, waitlist_enabled")
     .eq("id", payload.eventId)
     .maybeSingle();
   if (!ev) return { ok: false, reason: "error", message: "Event not found" };
+  if (ev.status !== "published") {
+    return { ok: false, reason: "error", message: "Registration is closed for this event." };
+  }
 
   const isFree = ev.price_model === "included" || ev.price_cents === 0;
   if (!isFree) {
@@ -178,7 +232,9 @@ export async function createRegistration(payload: RegistrationPayload): Promise<
     .maybeSingle();
   if (existing) return { ok: false, reason: "already_registered" };
 
-  const status = ev.requires_approval ? "pending" : "confirmed";
+  const cap = await capacityStatus(supabase, ev, payload.children.length, payload.adultCount);
+  if (cap === null) return { ok: false, reason: "full", message: FULL_MESSAGE };
+  const status = cap === "waitlisted" ? "waitlisted" : ev.requires_approval ? "pending" : "confirmed";
 
   const { data: reg, error: regErr } = await supabase
     .from("event_registrations")
@@ -192,11 +248,19 @@ export async function createRegistration(payload: RegistrationPayload): Promise<
     })
     .select("id")
     .single();
-  if (regErr || !reg) return { ok: false, reason: "error", message: regErr?.message };
+  if (regErr || !reg) {
+    if (isEventFullError(regErr?.message)) return { ok: false, reason: "full", message: FULL_MESSAGE };
+    return { ok: false, reason: "error", message: "Could not register. Please try again." };
+  }
 
   const regId = reg.id;
   const detail = await writeRegistrationDetails(supabase, user.id, regId, payload);
-  if (!detail.ok) return { ok: false, reason: "error", message: detail.error };
+  if (!detail.ok) {
+    // Don't leave a half-written registration holding a place.
+    await supabase.from("event_registrations").delete().eq("id", regId);
+    if (isEventFullError(detail.error)) return { ok: false, reason: "full", message: FULL_MESSAGE };
+    return { ok: false, reason: "error", message: "Could not register. Please try again." };
+  }
 
   // Confirmation notification — only when actually confirmed (approval-required
   // events stay "pending" and get notified on approval instead).
@@ -231,21 +295,23 @@ async function writeRegistrationDetails(
   }
 
   if (payload.emergencyContact?.name && payload.emergencyContact.phone) {
-    await supabase.from("emergency_contacts").insert({
+    const { error } = await supabase.from("emergency_contacts").insert({
       registration_id: regId,
       name: payload.emergencyContact.name,
       phone: payload.emergencyContact.phone,
       relationship: payload.emergencyContact.relationship ?? null,
     });
+    if (error) return { ok: false, error: error.message };
   }
 
   if (payload.pickup?.name && payload.pickup.phone) {
-    await supabase.from("authorized_pickups").insert({
+    const { error } = await supabase.from("authorized_pickups").insert({
       registration_id: regId,
       name: payload.pickup.name,
       phone: payload.pickup.phone,
       relationship: payload.pickup.relationship ?? null,
     });
+    if (error) return { ok: false, error: error.message };
   }
 
   if (payload.waiverAcceptances.length) {
@@ -263,7 +329,7 @@ async function writeRegistrationDetails(
 
 export type EventCheckoutResult =
   | { ok: true; url: string }
-  | { ok: false; reason: "unauthenticated" | "already_registered" | "not_payable" | "error"; message?: string };
+  | { ok: false; reason: "unauthenticated" | "already_registered" | "not_payable" | "full" | "error"; message?: string };
 
 /**
  * Paid-event registration: re-read price server-side, create a PENDING
@@ -279,26 +345,50 @@ export async function startEventCheckout(payload: RegistrationPayload): Promise<
 
   const { data: ev } = await supabase
     .from("events")
-    .select("id, slug, title, price_model, price_cents, currency, requires_approval")
+    .select("id, slug, title, status, price_model, price_cents, currency, requires_approval, child_capacity, adult_capacity, waitlist_enabled")
     .eq("id", payload.eventId)
     .maybeSingle();
   if (!ev) return { ok: false, reason: "error", message: "Event not found" };
+  if (ev.status !== "published") {
+    return { ok: false, reason: "error", message: "Registration is closed for this event." };
+  }
 
   const isFree = ev.price_model === "included" || ev.price_cents === 0;
   if (isFree) return { ok: false, reason: "not_payable", message: "This event is free." };
 
+  const admin = createAdminClient();
+  const resolved = await getStripe();
+  if (!resolved || !admin) return { ok: false, reason: "error", message: "Payments are not configured yet." };
+  const { stripe } = resolved;
+
   const { data: existing } = await supabase
     .from("event_registrations")
-    .select("id")
+    .select("id, status")
     .eq("event_id", ev.id)
     .eq("registrant_user_id", user.id)
     .not("status", "in", "(cancelled,denied)")
     .maybeSingle();
-  if (existing) return { ok: false, reason: "already_registered" };
+  if (existing) {
+    // An abandoned checkout leaves a 'pending' registration with an unpaid
+    // payment row — release it so the user can start a fresh checkout
+    // (otherwise they're stuck on "already registered" until Stripe expires it).
+    const { data: pay } = await admin
+      .from("event_payments")
+      .select("status")
+      .eq("registration_id", existing.id)
+      .maybeSingle();
+    const unpaid = existing.status === "pending" && (!pay || pay.status === "pending" || pay.status === "none");
+    if (!unpaid) return { ok: false, reason: "already_registered" };
+    await admin
+      .from("event_registrations")
+      .update({ status: "cancelled", cancelled_at: new Date().toISOString(), cancellation_reason: "checkout_restarted" })
+      .eq("id", existing.id);
+    await admin.from("event_payments").update({ status: "none" }).eq("registration_id", existing.id).eq("status", "pending");
+  }
 
-  const resolved = await getStripe();
-  if (!resolved) return { ok: false, reason: "error", message: "Payments are not configured yet." };
-  const { stripe } = resolved;
+  // Paid events don't use the waitlist (no charge for a place we can't give).
+  const cap = await capacityStatus(supabase, ev, payload.children.length, payload.adultCount);
+  if (cap !== "ok") return { ok: false, reason: "full", message: FULL_MESSAGE };
 
   // Pending registration (capacity held while they pay).
   const { data: reg, error: regErr } = await supabase
@@ -313,25 +403,41 @@ export async function startEventCheckout(payload: RegistrationPayload): Promise<
     })
     .select("id")
     .single();
-  if (regErr || !reg) return { ok: false, reason: "error", message: regErr?.message };
+  if (regErr || !reg) {
+    if (isEventFullError(regErr?.message)) return { ok: false, reason: "full", message: FULL_MESSAGE };
+    return { ok: false, reason: "error", message: "Could not start registration. Please try again." };
+  }
   const regId = reg.id;
 
   const detail = await writeRegistrationDetails(supabase, user.id, regId, payload);
-  if (!detail.ok) return { ok: false, reason: "error", message: detail.error };
+  if (!detail.ok) {
+    await supabase.from("event_registrations").delete().eq("id", regId);
+    if (isEventFullError(detail.error)) return { ok: false, reason: "full", message: FULL_MESSAGE };
+    return { ok: false, reason: "error", message: "Could not start registration. Please try again." };
+  }
 
   const amount = ev.price_cents as number;
   const currency = (ev.currency as string) || "usd";
-  await supabase.from("event_payments").insert({
+  // event_payments is service-role write only (the user-client insert here used
+  // to fail silently under RLS, so no pending payment row was ever recorded).
+  const { error: payErr } = await admin.from("event_payments").insert({
     registration_id: regId,
     amount_cents: amount,
     currency,
     status: "pending",
   });
+  if (payErr) {
+    await supabase.from("event_registrations").delete().eq("id", regId);
+    return { ok: false, reason: "error", message: "Could not start checkout. Please try again." };
+  }
 
-  const base = (await headers()).get("origin") ?? process.env.NEXT_PUBLIC_SITE_URL ?? "";
+  const base = ((await headers()).get("origin") ?? process.env.NEXT_PUBLIC_SITE_URL ?? "") + (await localePrefix());
   try {
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
+      // Release the held place quickly if checkout is abandoned (Stripe min 30m);
+      // the webhook's checkout.session.expired handler cancels the registration.
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       line_items: [
         {
           quantity: 1,
@@ -351,14 +457,18 @@ export async function startEventCheckout(payload: RegistrationPayload): Promise<
     });
     if (!session.url) return { ok: false, reason: "error", message: "Stripe did not return a URL." };
 
-    await supabase
+    await admin
       .from("event_payments")
       .update({ stripe_checkout_session_id: session.id })
       .eq("registration_id", regId);
 
     return { ok: true, url: session.url };
   } catch (e) {
-    return { ok: false, reason: "error", message: e instanceof Error ? e.message : "Checkout failed" };
+    console.error("[events] checkout failed", e);
+    // Free the held place; nothing was charged.
+    await admin.from("event_registrations").update({ status: "cancelled", cancelled_at: new Date().toISOString(), cancellation_reason: "checkout_failed" }).eq("id", regId);
+    await admin.from("event_payments").update({ status: "none" }).eq("registration_id", regId);
+    return { ok: false, reason: "error", message: "Could not start checkout. Please try again." };
   }
 }
 
@@ -396,30 +506,35 @@ export async function cancelRegistration(registrationId: string): Promise<Cancel
   const cutoffH = ev?.cancellation_cutoff_hours ?? 48;
   const starts = (ev?.event_sessions ?? [])
     .map((s: any) => +new Date(s.starts_at))
-    .filter((t: number) => t >= Date.now())
     .sort((a: number, b: number) => a - b);
-  const nextStart = starts[0];
-  if (nextStart && Date.now() > nextStart - cutoffH * 3600 * 1000) {
+  // Cutoff is measured from the FIRST session. Once the event has started (or
+  // ended) it can no longer be cancelled/refunded — previously only future
+  // sessions were considered, so a finished event became cancellable again.
+  const firstStart = starts[0];
+  if (firstStart && Date.now() > firstStart - cutoffH * 3600 * 1000) {
     return { ok: false, reason: "too_late" };
   }
 
-  const { error } = await supabase
+  // Refund FIRST (service role — event_payments is not user-writable). If the
+  // refund fails, keep the registration so the user can retry instead of
+  // ending up cancelled-but-unrefunded.
+  const admin = createAdminClient();
+  if (!admin) return { ok: false, reason: "error", message: "Cancellations are temporarily unavailable." };
+  const resolved = await getStripe();
+  const refund = await refundEventRegistration(admin, resolved?.stripe ?? null, registrationId);
+  if (!refund.ok) return { ok: false, reason: "error", message: refund.message };
+
+  const { data: updated, error } = await supabase
     .from("event_registrations")
     .update({ status: "cancelled", cancelled_at: new Date().toISOString() })
-    .eq("id", registrationId);
-  if (error) return { ok: false, reason: "error", message: error.message };
+    .eq("id", registrationId)
+    .select("id")
+    .maybeSingle();
+  if (error || !updated) return { ok: false, reason: "error", message: "Could not cancel. Please try again." };
 
-  // Refund (paid) + notify. event_payments is service-role-write only, so the
-  // refund + payment update run via the admin client; the registrant gets the
-  // cancellation notification. Cancelling already removes content access — the
-  // event drops out of getMyRegistration / "Your registration" (cancelled rows
-  // are excluded), so registrant-only resources/content are no longer visible.
-  const admin = createAdminClient();
-  if (admin) {
-    const resolved = await getStripe();
-    await refundEventRegistration(admin, resolved?.stripe ?? null, registrationId);
-  }
-  await emitRegistrationCancelled(admin ?? supabase, (reg as any).event_id, user.id);
+  // The registrant gets the cancellation notification. Cancelling removes
+  // content access — cancelled rows are excluded from getMyRegistration.
+  await emitRegistrationCancelled(admin, (reg as any).event_id, user.id);
 
   if (ev?.slug) revalidatePath(`/events/${ev.slug}`);
   revalidatePath("/events");

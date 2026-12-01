@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { stripLocale } from "@/lib/locale-path";
 import { useTranslations } from "next-intl";
 import {
   Home, Search, ClipboardList, Users, BookOpen, CalendarDays, MessageCircle,
@@ -16,7 +17,7 @@ export type SidebarRole = "parent" | "caregiver" | "organization";
 
 type Item = { label: string; href: string; icon: LucideIcon; badge?: number };
 
-function itemsFor(role: SidebarRole, t: ReturnType<typeof useTranslations<"sidebar">>): Item[] {
+function itemsFor(role: SidebarRole, t: ReturnType<typeof useTranslations<"sidebar">>, canAuthorCourses = false): Item[] {
   const home: Item = { label: t("home"), href: "/dashboard", icon: Home };
   const learn: Item = { label: t("learn"), href: "/courses/my", icon: BookOpen };
   const events: Item = { label: t("events"), href: "/events/my", icon: CalendarDays };
@@ -37,6 +38,7 @@ function itemsFor(role: SidebarRole, t: ReturnType<typeof useTranslations<"sideb
       { label: "Find Staff", href: "/connect", icon: Search },
       { label: "Open Roles", href: "/organization/roles", icon: ClipboardList },
       { label: "Team Learning", href: "/courses", icon: Users },
+      ...(canAuthorCourses ? [{ label: "Create Courses", href: "/manage/courses", icon: BookOpen }] : []),
       { label: t("events"), href: "/manage/events", icon: CalendarDays },
       messages,
     ];
@@ -59,15 +61,19 @@ export function AppSidebar({
   role,
   defaultExpanded,
   unreadCount,
+  canAuthorCourses = false,
 }: {
   role: SidebarRole;
   defaultExpanded: boolean;
   unreadCount: number;
+  /** Org owner/admin of an org enabled for course authoring. */
+  canAuthorCourses?: boolean;
 }) {
-  const pathname = usePathname();
+  // Locale-free path so route checks work on /es/... too.
+  const pathname = stripLocale(usePathname());
   const t = useTranslations("sidebar");
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const items = itemsFor(role, t);
+  const items = itemsFor(role, t, canAuthorCourses);
   const active = (href: string) => pathname === href || (href !== "/dashboard" && pathname.startsWith(href));
 
   // Labels show only when expanded AND on lg+; below lg it's always the "half".

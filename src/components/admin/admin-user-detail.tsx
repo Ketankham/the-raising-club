@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition, type ReactNode } from "react";
+import { OrgCourseAuthoringToggle } from "./org-course-authoring-toggle";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, UserX, UserCheck, KeyRound, Copy } from "lucide-react";
@@ -219,6 +220,17 @@ export function AdminUserDetailView({ user, plans }: { user: AdminUserDetail; pl
             </div>
           </form>
         </Card>
+
+        {/* Course authoring (organizations) */}
+        {user.organization && (
+          <Card title="Course authoring" description={`Organization: ${user.organization.name}`}>
+            <OrgCourseAuthoringToggle
+              orgId={user.organization.id}
+              orgName={user.organization.name}
+              initial={user.organization.canAuthorCourses}
+            />
+          </Card>
+        )}
 
         {/* Membership */}
         {plans.length > 0 && (

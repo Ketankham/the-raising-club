@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SlidersHorizontal, X, RotateCcw, MapPin, BadgeCheck, ShieldCheck } from "lucide-react";
 import { CARE_TYPE_LABELS, CARE_TYPES, type CareType } from "@/lib/marketplace/format";
@@ -202,7 +203,7 @@ export function MarketplaceFilters({
         </div>
         <p className="mt-2.5 text-[11px] leading-relaxed text-ink-soft">
           Verification is processed by Authenticate.{" "}
-          <a href="/terms" className="underline hover:text-ink">Terms</a>
+          <Link href="/terms" className="underline hover:text-ink">Terms</Link>
         </p>
       </fieldset>
     </div>

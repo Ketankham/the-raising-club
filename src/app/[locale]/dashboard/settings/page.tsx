@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
-import { requireOnboardedProfile } from "@/lib/guards";
+import { requireUserProfile } from "@/lib/guards";
 import { getSettingsData } from "@/lib/settings/queries";
 import { plansForRole } from "@/lib/plans/queries";
 import { getMyEntitlement } from "@/lib/entitlement/queries";
@@ -17,7 +17,7 @@ import {
 export const metadata: Metadata = { title: "Settings — The Raising Club" };
 
 export default async function SettingsPage() {
-  const { profile } = await requireOnboardedProfile();
+  const { profile } = await requireUserProfile();
   if (profile.role === "admin") redirect("/admin");
 
   const [data, entitlement] = await Promise.all([getSettingsData(), getMyEntitlement()]);

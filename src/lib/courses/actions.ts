@@ -112,7 +112,9 @@ export async function cancelCoursePurchase(courseId: string, slug: string): Prom
   if (!admin) return { ok: false, reason: "error", message: "Refunds are not configured." };
   const resolved = await getStripe();
   const res = await cancelCourseEnrollment(admin, resolved?.stripe ?? null, (enr as any).id);
-  if (!res.ok) return { ok: false, reason: "error", message: "Could not cancel. Please try again." };
+  if (!res.ok) {
+    return { ok: false, reason: "error", message: res.message ?? "Could not cancel. Please try again." };
+  }
 
   revalidatePath(`/courses/${slug}`);
   revalidatePath("/courses/my");
@@ -138,6 +140,20 @@ export async function enrollInCourse(courseId: string, slug: string): Promise<Ac
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { ok: false, reason: "unauthenticated" };
+
+  // Free enrollment only — paid courses are granted by the Stripe webhook after
+  // checkout (the DB enforces this too, 0048 §7).
+  const { data: course } = await supabase
+    .from("courses")
+    .select("status, is_free, price_cents")
+    .eq("id", courseId)
+    .maybeSingle();
+  if (!course || course.status !== "published") {
+    return { ok: false, reason: "error", message: "This course isn't available." };
+  }
+  if (!(course.is_free || (course.price_cents ?? 0) === 0)) {
+    return { ok: false, reason: "forbidden", message: "This course needs to be purchased first." };
+  }
 
   const { error } = await supabase
     .from("course_enrollments")

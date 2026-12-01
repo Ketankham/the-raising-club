@@ -41,6 +41,7 @@ export async function sendMessage(conversationId: string, body: string): Promise
   } = await supabase.auth.getUser();
   if (!user) return { ok: false, reason: "unauthenticated" };
   if (!body.trim()) return { ok: false, reason: "empty" };
+  if (body.length > 5000) return { ok: false, reason: "error", message: "Message is too long (max 5,000 characters)." };
 
   const { error } = await supabase
     .from("messages")

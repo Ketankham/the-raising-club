@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 /**
  * Find the caller's active household, creating one (with them as owner) if none
@@ -46,4 +47,26 @@ export async function findHousehold(client: SupabaseClient, userId: string): Pro
     .limit(1)
     .maybeSingle();
   return (data?.household_id as string) ?? null;
+}
+
+/**
+ * Look up a still-usable household invitation by its token (the token itself is
+ * the secret). Service-role read: invitation rows are owner-only under RLS and
+ * the visitor may not have an account yet. Returns null when the token is
+ * malformed, unknown, not pending, or expired.
+ */
+export async function findPendingHouseholdInvite(
+  token: string,
+): Promise<{ id: string; householdId: string; email: string } | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return null;
+  const admin = createAdminClient();
+  if (!admin) return null;
+  const { data } = await admin
+    .from("household_invitations")
+    .select("id, household_id, email, status, expires_at")
+    .eq("token", token)
+    .maybeSingle();
+  if (!data || data.status !== "pending") return null;
+  if (data.expires_at && new Date(data.expires_at as string).getTime() <= Date.now()) return null;
+  return { id: data.id as string, householdId: data.household_id as string, email: data.email as string };
 }

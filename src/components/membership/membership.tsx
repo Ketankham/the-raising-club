@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import { Flower } from "@/components/about/star-burst";
 import type { Plan, Tab } from "@/lib/plans/types";
 
-function priceView(plan: Plan, annual: boolean, t: any) {
+function priceView(plan: Plan, annual: boolean, t: (key: string, values?: Record<string, string | number>) => string) {
   if (plan.price === "free") return { big: t("priceFree"), unit: "", sub: t("priceFreeSub") };
   if (plan.price === "custom")
     return { big: t("priceCustom"), unit: "", sub: plan.customLabel ?? "" };

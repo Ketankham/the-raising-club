@@ -151,7 +151,7 @@ export interface AdminUserDetail {
   planKey: string | null;
   planInterval: "monthly" | "annual";
   parent: { childTerm: string | null; intents: string[] } | null;
-  organization: { name: string; about: string | null } | null;
+  organization: { id: string; name: string; about: string | null; canAuthorCourses: boolean } | null;
 }
 
 /**
@@ -177,10 +177,12 @@ export async function getAdminUserDetail(userId: string): Promise<AdminUserDetai
   } else if (p.role === "organization") {
     const { data } = await supabase
       .from("organizations")
-      .select("name, about")
+      .select("id, name, about, can_author_courses")
       .eq("owner_user_id", userId)
       .maybeSingle();
-    organization = data ? { name: data.name, about: data.about } : null;
+    organization = data
+      ? { id: data.id, name: data.name, about: data.about, canAuthorCourses: !!data.can_author_courses }
+      : null;
   }
 
   return {

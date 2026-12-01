@@ -54,6 +54,14 @@ export function CatalogCard({ item }: { item: CatalogItem }) {
         <Link href={href}>
           <h3 className="line-clamp-2 font-display text-lg font-bold leading-snug text-ink">{item.title}</h3>
         </Link>
+        {(item.hostName || item.membersOnly) && (
+          <p className="-mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+            {item.hostName && <span>Offered by {item.hostName}</span>}
+            {item.membersOnly && (
+              <span className="rounded-full bg-lavender px-2 py-0.5 font-semibold text-ink">Members only</span>
+            )}
+          </p>
+        )}
         {item.summary && <p className="line-clamp-2 text-sm text-ink-soft">{item.summary}</p>}
 
         <ul className="mt-1 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-ink-soft">

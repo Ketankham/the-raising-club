@@ -31,7 +31,11 @@ export async function updateSession(request: NextRequest, baseResponse?: NextRes
           for (const { name, value } of cookiesToSet) {
             request.cookies.set(name, value);
           }
-          response = NextResponse.next({ request });
+          // When a base response is supplied (the next-intl redirect/rewrite),
+          // write the refreshed cookies ONTO it. Replacing it with a fresh
+          // NextResponse.next() would silently drop the locale redirect/rewrite
+          // whenever a token refresh happened on that request.
+          if (!baseResponse) response = NextResponse.next({ request });
           for (const { name, value, options } of cookiesToSet) {
             response.cookies.set(name, value, options);
           }

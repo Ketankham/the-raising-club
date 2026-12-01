@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { plansForRole } from "@/lib/plans/queries";
 
@@ -85,6 +85,9 @@ export async function updateLocale(locale: "en" | "es"): Promise<Result> {
     .update({ locale })
     .eq("id", user.id);
   if (error) return { ok: false, error: error.message };
+  // Keep next-intl's locale cookie in sync so unprefixed (English) URLs aren't
+  // bounced back to the old language by the proxy's locale detection.
+  (await cookies()).set("NEXT_LOCALE", locale, { path: "/", maxAge: 60 * 60 * 24 * 365, sameSite: "lax" });
   revalidatePath("/", "layout");
   return { ok: true };
 }

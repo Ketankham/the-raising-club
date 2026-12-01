@@ -2,25 +2,26 @@ import "server-only";
 import type Stripe from "stripe";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncSubscriptionFromStripe } from "./sync";
-import { fulfillEventPayment } from "@/lib/events/fulfillment";
+import { fulfillEventPayment, expireEventCheckout } from "@/lib/events/fulfillment";
 import { fulfillCoursePurchase } from "@/lib/courses/fulfillment";
 
 /**
  * Central Stripe event dispatcher. All writes go through the service-role client.
  * Handlers must be idempotent — Stripe retries and may deliver duplicates /
- * out-of-order events.
+ * out-of-order events (the route also dedupes by event id). Handlers THROW on
+ * failure so the route returns 5xx and Stripe retries.
  *
  *  - Subscriptions (this file): customer.subscription.* + invoice.* → user_plans
- *  - Phase 6 (events):  checkout.session.completed (mode=payment) / refunds
- *  - Phase 7 (courses): checkout.session.completed (course metadata)
+ *  - Events:  checkout.session.completed / async_payment_succeeded (mode=payment,
+ *             only when actually paid) + checkout.session.expired /
+ *             async_payment_failed (release the held place)
+ *  - Courses: checkout.session.completed / async_payment_succeeded (course metadata)
  */
-export async function handleStripeEvent(stripe: Stripe, event: Stripe.Event): Promise<void> {
-  const admin = createAdminClient();
-  if (!admin) {
-    console.error("[stripe webhook] SUPABASE_SERVICE_ROLE_KEY missing — cannot persist", event.type);
-    return;
-  }
-
+export async function handleStripeEvent(
+  stripe: Stripe,
+  admin: AdminClient,
+  event: Stripe.Event,
+): Promise<void> {
   switch (event.type) {
     case "customer.subscription.created":
     case "customer.subscription.updated":
@@ -48,23 +49,45 @@ export async function handleStripeEvent(stripe: Stripe, event: Stripe.Event): Pr
       break;
     }
 
-    case "checkout.session.completed": {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
       const session = event.data.object as Stripe.Checkout.Session;
       if (session.mode === "subscription" && session.subscription) {
         const subId = typeof session.subscription === "string" ? session.subscription : session.subscription.id;
         const sub = await stripe.subscriptions.retrieve(subId);
         await syncSubscriptionFromStripe(admin, sub);
       } else if (session.mode === "payment") {
+        // Delayed payment methods complete the session with payment_status
+        // 'unpaid'; fulfil only once the money has actually arrived
+        // (async_payment_succeeded carries payment_status 'paid').
+        if (session.payment_status !== "paid") {
+          console.info(`[stripe webhook] ${event.type} not yet paid (${session.payment_status})`, session.id);
+          break;
+        }
         const kind = session.metadata?.kind;
-        if (kind === "event") await fulfillEventPayment(admin, session);
+        if (kind === "event") await fulfillEventPayment(admin, stripe, session);
         else if (kind === "course") await fulfillCoursePurchase(admin, session);
       }
       break;
     }
 
+    case "checkout.session.expired":
+    case "checkout.session.async_payment_failed": {
+      const session = event.data.object as Stripe.Checkout.Session;
+      // Courses grant nothing until paid, so only events hold a place to release.
+      if (session.mode === "payment" && session.metadata?.kind === "event") {
+        await expireEventCheckout(admin, session);
+      }
+      break;
+    }
+
     case "charge.refunded":
-      // TODO(phase-6b): refund → event_payments refund fields + event_credits ledger.
-      console.info(`[stripe webhook] (todo refunds) ${event.type}`);
+      // Refunds are initiated by our own code paths (events/refund.ts,
+      // courses/refund.ts), which record them. Refunds issued directly in the
+      // Stripe dashboard are not yet mirrored here.
+      // TODO(refunds): mirror dashboard-initiated refunds into event_payments /
+      // course_enrollments.
+      console.info(`[stripe webhook] ${event.type} (not mirrored)`);
       break;
 
     default:
@@ -72,9 +95,11 @@ export async function handleStripeEvent(stripe: Stripe, event: Stripe.Event): Pr
   }
 }
 
+type AdminClient = NonNullable<ReturnType<typeof createAdminClient>>;
+
 /** Fail-soft subscription notification to the checkout initiator (metadata.userId). */
 async function notifySubscription(
-  admin: NonNullable<ReturnType<typeof createAdminClient>>,
+  admin: AdminClient,
   sub: Stripe.Subscription,
   typeKey: string,
 ): Promise<void> {

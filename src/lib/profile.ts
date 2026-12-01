@@ -1,4 +1,30 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+
+const CAREGIVER_PUBLIC_COLUMNS =
+  "user_id, intents, looking_for_paid_work, headline, about, experience_level, rate_amount, rate_unit, hours_per_week_min, hours_per_week_max, service_radius_miles, is_published, created_at, updated_at";
+
+/** Whether the signed-in caregiver has started verification / saved a DOB.
+ *  Service-role read, but only ever for the caller's own row. */
+async function getOwnCaregiverPrivateFlags(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+): Promise<{ hasAuthenticateUser: boolean; hasDob: boolean }> {
+  const none = { hasAuthenticateUser: false, hasDob: false };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || user.id !== userId) return none;
+  const admin = createAdminClient();
+  if (!admin) return none;
+  const { data } = await admin
+    .from("caregiver_profiles")
+    .select("authenticate_user_code, date_of_birth")
+    .eq("user_id", userId)
+    .maybeSingle();
+  return { hasAuthenticateUser: !!data?.authenticate_user_code, hasDob: !!data?.date_of_birth };
+}
 
 export interface CaregiverProfileData {
   userId: string;
@@ -108,7 +134,9 @@ export async function getCaregiverProfile(userId: string): Promise<CaregiverProf
 
   const [profile, cg, ages, settings, langs, exp, avail, edu, certs, reviews, verifs, skills, creds] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
-    supabase.from("caregiver_profiles").select("*, authenticate_user_code, date_of_birth").eq("user_id", userId).maybeSingle(),
+    // date_of_birth / authenticate_user_code are not readable via the API
+    // (0048 §5); `*` would fail. Private flags are fetched below.
+    supabase.from("caregiver_profiles").select(CAREGIVER_PUBLIC_COLUMNS).eq("user_id", userId).maybeSingle(),
     supabase.from("caregiver_age_groups").select("age").eq("user_id", userId),
     supabase.from("caregiver_care_settings").select("setting").eq("user_id", userId),
     supabase.from("caregiver_languages").select("language, is_primary").eq("user_id", userId),
@@ -125,6 +153,7 @@ export async function getCaregiverProfile(userId: string): Promise<CaregiverProf
   if (!profile.data) return null;
   const p = profile.data;
   const c = cg.data;
+  const priv = await getOwnCaregiverPrivateFlags(supabase, userId);
 
   return {
     userId,
@@ -155,8 +184,8 @@ export async function getCaregiverProfile(userId: string): Promise<CaregiverProf
     courseCredentials: mapCredsFromRows(creds.data),
     reviews: reviews.data ?? [],
     verifications: verifs.data ?? [],
-    hasAuthenticateUser: !!(c as any)?.authenticate_user_code,
-    hasDob: !!(c as any)?.date_of_birth,
+    hasAuthenticateUser: priv.hasAuthenticateUser,
+    hasDob: priv.hasDob,
     backgroundCheckVerified: (verifs.data ?? []).some((v) => v.type === "background_check" && v.status === "verified"),
   };
 }

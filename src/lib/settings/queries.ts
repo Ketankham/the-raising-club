@@ -1,4 +1,5 @@
-import { requireOnboardedProfile } from "@/lib/guards";
+import { requireUserProfile } from "@/lib/guards";
+import { getMyOrgMembership } from "@/lib/org-context";
 
 export type SettingsRole = "parent" | "caregiver" | "organization";
 
@@ -22,7 +23,7 @@ export interface SettingsData {
 
 /** Account-level settings for the current signed-in user (any non-admin role). */
 export async function getSettingsData(): Promise<SettingsData> {
-  const { supabase, user, profile } = await requireOnboardedProfile();
+  const { supabase, user, profile } = await requireUserProfile();
   const role = profile.role as SettingsRole;
 
   let parent: SettingsData["parent"] = null;
@@ -36,11 +37,11 @@ export async function getSettingsData(): Promise<SettingsData> {
       .maybeSingle();
     parent = { childTerm: data?.child_term ?? null, intents: data?.intents ?? [] };
   } else if (role === "organization") {
-    const { data } = await supabase
-      .from("organizations")
-      .select("name, about")
-      .eq("owner_user_id", user.id)
-      .maybeSingle();
+    // Via active membership (covers org admins who aren't the owner).
+    const membership = await getMyOrgMembership(supabase);
+    const { data } = membership
+      ? await supabase.from("organizations").select("name, about").eq("id", membership.orgId).maybeSingle()
+      : { data: null };
     organization = data ? { name: data.name, about: data.about } : null;
   }
 

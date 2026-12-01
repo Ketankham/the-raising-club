@@ -78,7 +78,7 @@ export function CaregiverProfileDrawer({
               {(c.idVerified || c.backgroundCheckVerified) && (
                 <p className="text-[10px] text-ink-soft/70">
                   Verification data held by Authenticate, not The Raising Club ·{" "}
-                  <a href="/terms" className="underline hover:text-ink-soft">Learn more</a>
+                  <Link href="/terms" className="underline hover:text-ink-soft">Learn more</Link>
                 </p>
               )}
             </div>

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Eye } from "lucide-react";
 import { requireAdmin } from "@/lib/guards";
-import { getCourseForEdit, getCourseTaxonomy } from "@/lib/courses/admin";
+import { getCourseForEdit, getCourseReviewMeta, getCourseTaxonomy } from "@/lib/courses/admin";
 import { CourseEditor } from "@/components/courses/admin/course-editor";
 
 export default async function EditCoursePage({
@@ -12,7 +12,7 @@ export default async function EditCoursePage({
 }) {
   await requireAdmin();
   const { id } = await params;
-  const [initial, taxonomy] = await Promise.all([getCourseForEdit(id), getCourseTaxonomy()]);
+  const [initial, review, taxonomy] = await Promise.all([getCourseForEdit(id), getCourseReviewMeta(id), getCourseTaxonomy()]);
   if (!initial) notFound();
 
   return (
@@ -32,7 +32,7 @@ export default async function EditCoursePage({
         </a>
       </div>
       <h1 className="mb-6 font-display text-2xl font-bold text-ink">Edit course</h1>
-      <CourseEditor initial={initial} taxonomy={taxonomy} />
+      <CourseEditor initial={initial} taxonomy={taxonomy} review={review} />
     </div>
   );
 }

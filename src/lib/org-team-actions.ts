@@ -2,15 +2,19 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { getMyOrgMembership, canManageOrg } from "@/lib/org-context";
 
 type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: string };
 
+/** The org the caller can MANAGE (active owner/admin membership). Team
+ *  management stays admin-only; plain staff get no org here. */
 async function myOrg() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { supabase, userId: null as string | null, orgId: null as string | null };
-  const { data: org } = await supabase.from("organizations").select("id").eq("owner_user_id", user.id).maybeSingle();
-  return { supabase, userId: user.id, orgId: org?.id ?? null };
+  const membership = await getMyOrgMembership(supabase);
+  const orgId = membership && canManageOrg(membership.memberRole) ? membership.orgId : null;
+  return { supabase, userId: user.id, orgId };
 }
 
 export async function inviteStaff(email: string): Promise<Result<{ link: string }>> {
@@ -34,8 +38,14 @@ export async function inviteStaff(email: string): Promise<Result<{ link: string 
 export async function revokeStaffInvite(id: string): Promise<Result> {
   const { supabase, orgId } = await myOrg();
   if (!orgId) return { ok: false, error: "No organization" };
-  const { error } = await supabase.from("staff_invitations").update({ status: "revoked" }).eq("id", id);
+  const { data, error } = await supabase
+    .from("staff_invitations")
+    .update({ status: "revoked" })
+    .eq("id", id)
+    .eq("org_id", orgId)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  if (!data?.length) return { ok: false, error: "Invitation not found." };
   revalidatePath("/organization/team");
   return { ok: true };
 }
@@ -47,7 +57,13 @@ export async function acceptStaffInvitation(token: string): Promise<Result<{ org
   if (!user) return { ok: false, error: "Please sign in to accept this invitation." };
 
   const { data, error } = await supabase.rpc("accept_staff_invitation", { invite_token: token });
-  if (error) return { ok: false, error: error.message };
-  if (!data) return { ok: false, error: "This invitation is invalid or has expired." };
+  if (error) return { ok: false, error: "Could not accept the invitation. Please try again." };
+  if (!data) {
+    return {
+      ok: false,
+      error:
+        "This invitation is invalid, has expired, or was sent to a different email address. Sign in with the invited email, or ask your program for a new invite.",
+    };
+  }
   return { ok: true, data: { orgId: data as string } };
 }

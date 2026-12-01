@@ -1,6 +1,20 @@
 // Shared types for the courses authoring (admin) UI + server actions.
 
 export type CourseStatus = "draft" | "published" | "archived";
+/** Who can see a published course: the public catalog, or only the owning org's members. */
+export type CourseAudience = "public" | "org_members";
+/** Admin review of org-authored courses (migration 0050). */
+export type CourseReviewStatus = "none" | "pending" | "approved" | "changes_requested";
+
+/** Review/ownership context shown alongside the editor (not saved by it). */
+export interface CourseReviewMeta {
+  orgId: string | null;
+  orgName: string | null;
+  reviewStatus: CourseReviewStatus;
+  reviewNote: string | null;
+  submittedAt: string | null;
+  slug: string;
+}
 export type CourseCareType = "home_family" | "small_groups" | "schools_centers";
 export type CourseVideoProvider = "youtube" | "vimeo";
 export type CourseResourceKind =
@@ -142,6 +156,8 @@ export interface CourseBasicsInput {
   mode: string;
   skipToCertEnabled: boolean;
   isFeatured: boolean;
+  /** Only meaningful for org courses; TRC courses are always public. */
+  audience: CourseAudience;
   skillIds: string[];
 }
 
