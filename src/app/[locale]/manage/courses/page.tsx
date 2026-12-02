@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { BookPlus } from "lucide-react";
-import { requireOrgCourseAuthor } from "@/lib/guards";
+import { requireOrgManagerForCourses } from "@/lib/guards";
+import { RequestAuthoring } from "@/components/courses/admin/request-authoring";
 import { listManagedCourses } from "@/lib/courses/admin";
 import { getAgreementStatus } from "@/lib/courses/agreement";
 import { getOrgEarnings } from "@/lib/courses/revenue";
@@ -17,7 +18,22 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", published: "Live"
 
 /** Org authors: their organization's courses. */
 export default async function ManageCoursesPage() {
-  const { orgs } = await requireOrgCourseAuthor();
+  const { orgs, allOrgs } = await requireOrgManagerForCourses();
+
+  if (orgs.length === 0) {
+    const org = allOrgs[0];
+    return (
+      <div className="mx-auto max-w-5xl">
+        <h1 className="mb-6 font-display text-2xl font-bold text-ink">Courses</h1>
+        <RequestAuthoring
+          orgId={org.id}
+          orgName={org.name}
+          requested={org.requestedRecently}
+        />
+      </div>
+    );
+  }
+
   const [courses, statuses, earnings] = await Promise.all([
     listManagedCourses({ orgIds: orgs.map((o) => o.id) }),
     Promise.all(orgs.map((o) => getAgreementStatus(o.id))),
