@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { routing } from "@/i18n/routing";
 
 /** redirect() that keeps the current locale (default locale is unprefixed). */
-async function redirect(path: string): Promise<never> {
+export async function redirect(path: string): Promise<never> {
   let prefix = "";
   try {
     const locale = await getLocale();
