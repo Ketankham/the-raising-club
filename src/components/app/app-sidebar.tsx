@@ -38,7 +38,7 @@ function itemsFor(role: SidebarRole, t: ReturnType<typeof useTranslations<"sideb
       { label: "Find Staff", href: "/connect", icon: Search },
       { label: "Open Roles", href: "/organization/roles", icon: ClipboardList },
       { label: "Team Learning", href: "/courses", icon: Users },
-      ...(canAuthorCourses ? [{ label: "Create Courses", href: "/manage/courses", icon: BookOpen }] : []),
+      ...(canAuthorCourses ? [{ label: "Courses", href: "/manage/courses", icon: BookOpen }] : []),
       { label: t("events"), href: "/manage/events", icon: CalendarDays },
       messages,
     ];

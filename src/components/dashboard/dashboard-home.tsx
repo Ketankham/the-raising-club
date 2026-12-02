@@ -21,10 +21,10 @@ function ThemeCard({
 }) {
   const bg = { peach: "bg-[#fbeadd]", sage: "bg-[#e6ecd6]", lavender: "bg-[#ece9f5]" }[tone];
   return (
-    <div data-tour={tourId} className={`flex flex-col rounded-2xl ${bg} p-5`}>
+    <div data-tour={tourId} className={`flex min-w-0 flex-col rounded-2xl ${bg} p-5`}>
       <h3 className="font-display text-lg font-semibold text-ink">{title}</h3>
       <p className="mt-1 text-sm text-ink-soft">{subtitle}</p>
-      <div className="my-4 flex-1 rounded-xl bg-white/80 p-4">{children}</div>
+      <div className="my-4 min-w-0 flex-1 rounded-xl bg-white/80 p-4">{children}</div>
       <Link href={ctaHref} className="rounded-full bg-white py-2.5 text-center text-sm font-semibold text-ink shadow-sm transition hover:shadow">{cta}</Link>
       <Link href={linkHref} className="mt-2 text-center text-xs font-medium text-ink-soft hover:text-ink">{link}</Link>
     </div>
@@ -41,7 +41,7 @@ function CourseProgress({ course }: { course: MyCourseRow }) {
         <BookOpen className="h-5 w-5 text-ink" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold text-ink">{course.title}</p>
+        <p className="line-clamp-2 break-words text-sm font-semibold text-ink">{course.title}</p>
         <p className="text-xs text-ink-soft">
           {course.completedModules}/{course.totalModules} modules · {pct}% complete
         </p>
@@ -125,8 +125,8 @@ export function DashboardHome({
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-pink">
                 <UserRound className="h-5 w-5 text-primary" />
               </span>
-              <div>
-                <p className="text-sm font-semibold text-ink">Your Raising Club</p>
+              <div className="min-w-0 flex-1">
+                <p className="line-clamp-2 break-words text-sm font-semibold text-ink">Your Raising Club</p>
                 <p className="text-xs text-ink-soft">Find trusted caregivers and meet nearby families</p>
               </div>
             </div>
@@ -149,7 +149,7 @@ export function DashboardHome({
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sage">
                   <BookOpen className="h-5 w-5 text-ink" />
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-ink">
                     {courseCount ? `${courseCount} course${courseCount > 1 ? "s" : ""} enrolled` : "No courses yet"}
                   </p>
@@ -165,15 +165,15 @@ export function DashboardHome({
                 <MapPin className="h-5 w-5 text-purple" />
               </span>
               {nextEvent ? (
-                <div>
-                  <p className="truncate text-sm font-semibold text-ink">{nextEvent.title}</p>
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-2 break-words text-sm font-semibold text-ink">{nextEvent.title}</p>
                   <p className="text-xs text-ink-soft">
                     {nextEvent.nextSession ? shortDateLabel(nextEvent.nextSession.startsAt, nextEvent.timezone ?? undefined) : "Upcoming"}
                     {nextEvent.location ? ` · ${locationLabel(nextEvent.location)}` : ""}
                   </p>
                 </div>
               ) : (
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-ink">No upcoming events</p>
                   <p className="text-xs text-ink-soft">Browse events to find gatherings near you</p>
                 </div>
