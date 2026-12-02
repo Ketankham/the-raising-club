@@ -1,54 +1,85 @@
 import Link from "next/link";
-import { ArrowRight, Check, BookOpen, MapPin, UserRound } from "lucide-react";
+import { ArrowRight, Check, BookOpen, MapPin, UserRound, type LucideIcon } from "lucide-react";
 import type { Role } from "./dashboard-shell";
 import { DashboardTour } from "./dashboard-tour";
 import type { MyCourseRow } from "@/lib/courses/learner-queries";
 import type { EventListItem } from "@/lib/events/types";
 import { locationLabel, shortDateLabel } from "@/lib/events/format";
 
+/*
+ * Dashboard home — "cleaner, same style" layout (see the Dashboard Cleanup
+ * design canvas). One primary action in the hero, one link per card, a slim
+ * journey line, no decorative squiggles. Same palette, fonts and radii.
+ */
+
+const TONE = { peach: "bg-[#fbeadd]", sage: "bg-[#e6ecd6]", lavender: "bg-[#ece9f5]" } as const;
+
+/** A themed card: title + subtitle, then one white panel with a status row and
+ *  a single link. `tourId` is the anchor the first-visit tour points at. */
 function ThemeCard({
-  tone, title, subtitle, children, cta, ctaHref, link, linkHref, tourId,
+  tone,
+  title,
+  subtitle,
+  icon: Icon,
+  iconCls,
+  status,
+  detail,
+  extra,
+  linkLabel,
+  href,
+  tourId,
 }: {
-  tone: "peach" | "sage" | "lavender";
+  tone: keyof typeof TONE;
   title: string;
   subtitle: string;
-  children: React.ReactNode;
-  cta: string;
-  ctaHref: string;
-  link: string;
-  linkHref: string;
-  tourId?: string;
+  icon: LucideIcon;
+  iconCls: string;
+  status: string;
+  detail: string;
+  extra?: React.ReactNode;
+  linkLabel: string;
+  href: string;
+  tourId: string;
 }) {
-  const bg = { peach: "bg-[#fbeadd]", sage: "bg-[#e6ecd6]", lavender: "bg-[#ece9f5]" }[tone];
   return (
-    <div data-tour={tourId} className={`flex min-w-0 flex-col rounded-2xl ${bg} p-5`}>
-      <h3 className="font-display text-lg font-semibold text-ink">{title}</h3>
-      <p className="mt-1 text-sm text-ink-soft">{subtitle}</p>
-      <div className="my-4 min-w-0 flex-1 rounded-xl bg-white/80 p-4">{children}</div>
-      <Link href={ctaHref} className="rounded-full bg-white py-2.5 text-center text-sm font-semibold text-ink shadow-sm transition hover:shadow">{cta}</Link>
-      <Link href={linkHref} className="mt-2 text-center text-xs font-medium text-ink-soft hover:text-ink">{link}</Link>
-    </div>
+    <section data-tour={tourId} aria-labelledby={`card-${tourId}`} className={`flex min-w-0 flex-col gap-4 rounded-2xl p-6 ${TONE[tone]}`}>
+      <div>
+        <h2 id={`card-${tourId}`} className="font-display text-lg font-semibold text-ink">{title}</h2>
+        <p className="mt-1 text-sm leading-snug text-ink-soft">{subtitle}</p>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-3 rounded-xl bg-white/80 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${iconCls}`} aria-hidden>
+            <Icon className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 break-words text-sm font-semibold text-ink">{status}</p>
+            <p className="mt-0.5 line-clamp-2 break-words text-[0.8rem] text-ink-soft">{detail}</p>
+          </div>
+        </div>
+        {extra}
+        <Link
+          href={href}
+          className="mt-auto inline-flex min-h-11 items-center gap-1.5 self-start text-sm font-semibold text-ink hover:underline"
+        >
+          {linkLabel} <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+      </div>
+    </section>
   );
 }
 
-function CourseProgress({ course }: { course: MyCourseRow }) {
-  const pct = course.totalModules > 0
-    ? Math.round((course.completedModules / course.totalModules) * 100)
-    : 0;
+function ProgressBar({ pct, className = "" }: { pct: number; className?: string }) {
   return (
-    <div className="flex items-start gap-3">
-      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sage">
-        <BookOpen className="h-5 w-5 text-ink" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="line-clamp-2 break-words text-sm font-semibold text-ink">{course.title}</p>
-        <p className="text-xs text-ink-soft">
-          {course.completedModules}/{course.totalModules} modules · {pct}% complete
-        </p>
-        <div className="mt-2 h-1.5 w-full rounded-full bg-ink/10">
-          <div className="h-full rounded-full bg-olive transition-all" style={{ width: `${pct}%` }} />
-        </div>
-      </div>
+    <div
+      role="progressbar"
+      aria-label="Course progress"
+      aria-valuenow={pct}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className={`h-2 overflow-hidden rounded-full bg-ink/10 ${className}`}
+    >
+      <div className="h-full rounded-full bg-olive transition-all" style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -68,144 +99,144 @@ export function DashboardHome({
   nextEvent?: EventListItem | null;
   courseCount?: number;
 }) {
-  const hasCourse = !!inProgressCourse;
-  const courseHref = inProgressCourse ? `/courses/${inProgressCourse.slug}` : "/courses";
-  const pct = inProgressCourse && inProgressCourse.totalModules > 0
-    ? Math.round((inProgressCourse.completedModules / inProgressCourse.totalModules) * 100)
-    : 0;
+  const course = inProgressCourse ?? null;
+  const courseHref = course ? `/courses/${course.slug}` : "/courses";
+  const pct = course && course.totalModules > 0 ? Math.round((course.completedModules / course.totalModules) * 100) : 0;
+
+  const steps = [
+    { label: "Set your preferences", done: true },
+    { label: "Take one foundation lesson", done: !!course?.completedModules },
+    { label: "Attend your first gathering", done: false },
+  ];
+  const doneCount = steps.filter((s) => s.done).length;
 
   return (
-    <div className="relative">
-      <svg className="pointer-events-none absolute -right-10 top-24 -z-0 h-64 w-64 text-purple/20" viewBox="0 0 200 200" fill="none"><path d="M40 100c0-60 120-80 120-20s-100 80-100 40 80-60 40-80" stroke="currentColor" strokeWidth="3" /></svg>
-      <svg className="pointer-events-none absolute bottom-0 left-1/3 -z-0 h-40 w-72 text-primary/20" viewBox="0 0 300 120" fill="none"><path d="M10 60C60 10 120 110 160 60s100-60 130 0" stroke="currentColor" strokeWidth="3" /></svg>
+    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-8">
+      <h1 className="font-display text-[1.75rem] font-bold leading-tight text-ink">Welcome back, {name}</h1>
 
-      <div className="relative z-10">
-        <h1 className="font-display text-3xl font-bold text-ink">Welcome back, {name}</h1>
-
-        {/* NEXT BEST STEP */}
-        <section className="mt-6 rounded-2xl bg-[#f3ead6] p-6 sm:p-8">
+      {/* NEXT BEST STEP — one primary action */}
+      <section
+        aria-labelledby="next-step"
+        className="flex flex-wrap items-end justify-between gap-6 rounded-2xl bg-[#f3ead6] p-6 sm:p-8"
+      >
+        <div className="min-w-0 flex-[1_1_420px]">
           <p className="text-[0.7rem] font-semibold uppercase tracking-wider text-ink-soft">Your next best step</p>
-          {hasCourse ? (
+          {course ? (
             <>
-              <h2 className="mt-2 max-w-2xl font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
-                Continue: {inProgressCourse!.title}
+              <h2 id="next-step" className="mt-2 font-serif text-2xl font-semibold leading-tight text-ink sm:text-[2rem]">
+                Continue: {course.title}
               </h2>
-              <p className="mt-3 max-w-2xl text-ink-soft">
-                {pct}% complete · {inProgressCourse!.completedModules} of {inProgressCourse!.totalModules} modules done.
-                Pick up where you left off.
-              </p>
-              <div className="mt-4 h-2 max-w-xs rounded-full bg-ink/10">
-                <div className="h-full rounded-full bg-olive" style={{ width: `${pct}%` }} />
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <ProgressBar pct={pct} className="w-48" />
+                <span className="text-sm text-ink-soft">
+                  {pct}% · {course.completedModules} of {course.totalModules} modules
+                </span>
               </div>
             </>
           ) : (
             <>
-              <h2 className="mt-2 max-w-2xl font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
+              <h2 id="next-step" className="mt-2 font-serif text-2xl font-semibold leading-tight text-ink sm:text-[2rem]">
                 Start your first course
               </h2>
-              <p className="mt-3 max-w-2xl text-ink-soft">
-                Browse our course library and enroll in something that fits your goals. Short, practical lessons you can apply today.
+              <p className="mt-3 max-w-xl text-[0.95rem] leading-relaxed text-ink-soft">
+                Short, practical lessons you can apply today.
               </p>
             </>
           )}
-          <div className="mt-5 flex flex-wrap gap-3">
-            <Link href={courseHref} className="inline-flex items-center gap-1.5 rounded-full bg-yellow px-5 py-2.5 text-sm font-semibold text-ink transition hover:brightness-95">
-              {hasCourse ? "Continue Lesson" : "Browse Courses"} <ArrowRight className="h-4 w-4" />
-            </Link>
-            <Link href="/courses" className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-ink shadow-sm">
-              {hasCourse ? "Browse all courses" : "See what's available"}
-            </Link>
-          </div>
-        </section>
-
-        {/* THREE CARDS */}
-        <div className="mt-6 grid gap-5 lg:grid-cols-3">
-          <ThemeCard tourId="connect" tone="peach" title="Connect" subtitle="Build your club with other parents, caregivers or educators." cta="Find Caregivers" ctaHref="/connect" link="Connect with families" linkHref="/connect/families">
-            <div className="flex items-start gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-pink">
-                <UserRound className="h-5 w-5 text-primary" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="line-clamp-2 break-words text-sm font-semibold text-ink">Your Raising Club</p>
-                <p className="text-xs text-ink-soft">Find trusted caregivers and meet nearby families</p>
-              </div>
-            </div>
-          </ThemeCard>
-
-          <ThemeCard
-            tourId="learn"
-            tone="sage"
-            title="Learn"
-            subtitle="Short lessons you can use today."
-            cta={hasCourse ? "Continue Lesson" : "Start a Course"}
-            ctaHref={courseHref}
-            link="Browse courses"
-            linkHref="/courses"
-          >
-            {hasCourse ? (
-              <CourseProgress course={inProgressCourse!} />
-            ) : (
-              <div className="flex items-start gap-3">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sage">
-                  <BookOpen className="h-5 w-5 text-ink" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-ink">
-                    {courseCount ? `${courseCount} course${courseCount > 1 ? "s" : ""} enrolled` : "No courses yet"}
-                  </p>
-                  <p className="text-xs text-ink-soft">Browse and enrol in a course to get started</p>
-                </div>
-              </div>
-            )}
-          </ThemeCard>
-
-          <ThemeCard tourId="events" tone="lavender" title="Events" subtitle="Meet people who care like you." cta={nextEvent ? "View Event" : "Browse Events"} ctaHref={nextEvent ? `/events/${nextEvent.slug}` : "/events"} link="See calendar" linkHref="/events">
-            <div className="flex items-start gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-lavender">
-                <MapPin className="h-5 w-5 text-purple" />
-              </span>
-              {nextEvent ? (
-                <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 break-words text-sm font-semibold text-ink">{nextEvent.title}</p>
-                  <p className="text-xs text-ink-soft">
-                    {nextEvent.nextSession ? shortDateLabel(nextEvent.nextSession.startsAt, nextEvent.timezone ?? undefined) : "Upcoming"}
-                    {nextEvent.location ? ` · ${locationLabel(nextEvent.location)}` : ""}
-                  </p>
-                </div>
-              ) : (
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-ink">No upcoming events</p>
-                  <p className="text-xs text-ink-soft">Browse events to find gatherings near you</p>
-                </div>
-              )}
-            </div>
-          </ThemeCard>
         </div>
+        <Link
+          href={courseHref}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-yellow px-6 text-sm font-semibold text-ink transition hover:brightness-95"
+        >
+          {course ? "Continue lesson" : "Browse courses"} <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+      </section>
 
-        {/* YOUR JOURNEY */}
-        <section className="mt-6 rounded-2xl bg-[#f3ead6] p-6">
-          <h2 className="font-display text-lg font-semibold text-ink">Your journey</h2>
-          <p className="mt-1 text-sm text-ink-soft">Three simple steps to make the most of your club.</p>
-          <ol className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center">
-            {[
-              { label: "Set your preferences", done: true },
-              { label: "Take one foundation lesson", done: !!inProgressCourse?.completedModules },
-              { label: "Attend your first gathering", done: false },
-            ].map((s, i, arr) => (
-              <li key={s.label} className="flex flex-1 items-center gap-3">
-                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${s.done ? "bg-olive text-white" : "border-2 border-ink/20 text-transparent"}`}>
-                  <Check className="h-4 w-4" />
-                </span>
-                <span className={`text-sm ${s.done ? "text-ink" : "text-ink-soft"}`}>{s.label}</span>
-                {i < arr.length - 1 && <span className="hidden h-px flex-1 bg-ink/15 sm:block" />}
-              </li>
-            ))}
-          </ol>
-          <Link href="/courses" className="mt-5 inline-block rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-ink shadow-sm">
-            View all courses
-          </Link>
-        </section>
+      {/* THREE CARDS — one link each */}
+      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <ThemeCard
+          tourId="connect"
+          tone="peach"
+          title="Connect"
+          subtitle="Build your club with other parents, caregivers or educators."
+          icon={UserRound}
+          iconCls="bg-pink text-primary"
+          status="Your Raising Club"
+          detail="Trusted caregivers and nearby families"
+          linkLabel="Find caregivers"
+          href="/connect"
+        />
+
+        <ThemeCard
+          tourId="learn"
+          tone="sage"
+          title="Learn"
+          subtitle="Short lessons you can use today."
+          icon={BookOpen}
+          iconCls="bg-sage text-ink"
+          status={
+            course
+              ? course.title
+              : courseCount
+                ? `${courseCount} course${courseCount > 1 ? "s" : ""} enrolled`
+                : "No courses yet"
+          }
+          detail={course ? `${course.completedModules} of ${course.totalModules} modules done` : "Pick one to get started"}
+          extra={course ? <ProgressBar pct={pct} /> : undefined}
+          linkLabel="Browse courses"
+          href="/courses"
+        />
+
+        <ThemeCard
+          tourId="events"
+          tone="lavender"
+          title="Events"
+          subtitle="Meet people who care like you."
+          icon={MapPin}
+          iconCls="bg-lavender text-[#7f6bb8]"
+          status={nextEvent ? nextEvent.title : "No upcoming events"}
+          detail={
+            nextEvent
+              ? [
+                  nextEvent.nextSession ? shortDateLabel(nextEvent.nextSession.startsAt, nextEvent.timezone ?? undefined) : "Upcoming",
+                  nextEvent.location ? locationLabel(nextEvent.location) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "Find gatherings near you"
+          }
+          linkLabel={nextEvent ? "View event" : "Browse events"}
+          href={nextEvent ? `/events/${nextEvent.slug}` : "/events"}
+        />
       </div>
+
+      {/* YOUR JOURNEY — slim progress line */}
+      <section
+        aria-labelledby="journey"
+        className="flex flex-wrap items-center gap-x-10 gap-y-4 border-t border-ink/10 pt-6"
+      >
+        <div>
+          <h2 id="journey" className="font-display text-base font-semibold text-ink">Your journey</h2>
+          <p className="mt-0.5 text-[0.8rem] text-ink-soft">{doneCount} of {steps.length} done</p>
+        </div>
+        <ol className="flex flex-[1_1_480px] flex-wrap gap-x-8 gap-y-3">
+          {steps.map((s) => (
+            <li key={s.label} className="flex items-center gap-2.5 text-sm text-ink">
+              {s.done ? (
+                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-olive text-white">
+                  <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden />
+                  <span className="sr-only">Done:</span>
+                </span>
+              ) : (
+                <span className="h-6 w-6 shrink-0 rounded-full border-2 border-ink/25">
+                  <span className="sr-only">To do:</span>
+                </span>
+              )}
+              <span className={s.done ? "text-ink" : "text-ink-soft"}>{s.label}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
 
       {showTour && <DashboardTour />}
     </div>
