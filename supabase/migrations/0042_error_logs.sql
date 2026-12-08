@@ -22,9 +22,12 @@ create table if not exists user_error_logs (
 -- Only admin users can read.
 alter table user_error_logs enable row level security;
 
+-- (drop-if-exists so this file can be re-run safely)
+drop policy if exists "insert_open" on user_error_logs;
 create policy "insert_open" on user_error_logs
   for insert with check (true);
 
+drop policy if exists "admin_read" on user_error_logs;
 create policy "admin_read" on user_error_logs
   for select using (
     exists (

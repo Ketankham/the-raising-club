@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { DM_Sans, Playfair_Display, Albert_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { NextIntlClientProvider } from "next-intl";
 import { getMessages } from "next-intl/server";
 import { notFound } from "next/navigation";
@@ -15,26 +15,33 @@ import { GlobalErrorHandler } from "@/components/global-error-handler";
 import { isBetaLocked } from "@/lib/beta";
 import { createClient } from "@/lib/supabase/server";
 
-const dmSans = DM_Sans({
+// Self-hosted (latin, variable-weight woff2 from Google Fonts, in src/app/fonts)
+// so builds never download fonts: next/font/google's build-time fetch failed
+// intermittently on Vercel ("Can't resolve …/internal/font/google/font").
+// Same families, weights, styles and CSS variables as before.
+const dmSans = localFont({
   variable: "--font-dm-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  src: [{ path: "../fonts/dm-sans-latin.woff2", weight: "400 700", style: "normal" }],
   display: "swap",
+  fallback: ["system-ui", "sans-serif"],
 });
 
-const playfair = Playfair_Display({
+const playfair = localFont({
   variable: "--font-playfair",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  style: ["normal", "italic"],
+  src: [
+    { path: "../fonts/playfair-display-latin.woff2", weight: "400 700", style: "normal" },
+    { path: "../fonts/playfair-display-italic-latin.woff2", weight: "400 700", style: "italic" },
+  ],
   display: "swap",
+  fallback: ["Georgia", "serif"],
+  adjustFontFallback: "Times New Roman",
 });
 
-const albertSans = Albert_Sans({
+const albertSans = localFont({
   variable: "--font-albert-sans",
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
+  src: [{ path: "../fonts/albert-sans-latin.woff2", weight: "300 700", style: "normal" }],
   display: "swap",
+  fallback: ["system-ui", "sans-serif"],
 });
 
 export const metadata: Metadata = {

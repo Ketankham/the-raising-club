@@ -466,7 +466,7 @@ returns boolean language sql stable security definer set search_path = public, a
       and i.event_id = target_event
       and i.status in ('pending', 'accepted')
       and i.expires_at > now()
-      and lower(i.email) in (lower(coalesce(u.email, '')), lower(coalesce(u.new_email, '')))
+      and lower(i.email) in (lower(coalesce(u.email, '')), lower(coalesce(u.email_change, '')))
   );
 $$;
 
@@ -922,7 +922,7 @@ returns boolean language sql stable security definer set search_path = public, a
   select exists (
     select 1 from auth.users u
     where u.id = auth.uid()
-      and lower(target_email) in (lower(coalesce(u.email, '')), lower(coalesce(u.new_email, '')))
+      and lower(target_email) in (lower(coalesce(u.email, '')), lower(coalesce(u.email_change, '')))
   );
 $$;
 
