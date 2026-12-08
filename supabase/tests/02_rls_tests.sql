@@ -193,4 +193,9 @@ insert into user_plans (subject_type, subject_id, plan_id, source, status) value
 insert into household_invitations (household_id, email, token) values ('40000000-0000-0000-0000-000000000001','staff@x.test','61000000-0000-0000-0000-000000000001');
 select pg_temp.t('ATTACK accept household invite (wrong email)', '00000000-0000-0000-0000-00000000000a', $q$do $d$ begin if accept_household_invitation('61000000-0000-0000-0000-000000000001') is not null then raise exception 'joined'; end if; end $d$$q$, false);
 select pg_temp.t('legit: invitee accepts household invite',  '00000000-0000-0000-0000-00000000000e', $q$do $d$ begin if accept_household_invitation('61000000-0000-0000-0000-000000000001') is null then raise exception 'not joined'; end if; end $d$$q$, false);
+-- Sign-up-from-invite: an anonymous guest attaches the invited email, which
+-- stays in auth.users.email_change (unconfirmed) while they accept.
+insert into auth.users (id, email, email_change, is_anonymous) values ('00000000-0000-0000-0000-000000000010', null, 'pending@x.test', true);
+insert into household_invitations (household_id, email, token) values ('40000000-0000-0000-0000-000000000001','pending@x.test','61000000-0000-0000-0000-000000000002');
+select pg_temp.t('legit: pending-email invitee accepts invite', '00000000-0000-0000-0000-000000000010', $q$do $d$ begin if accept_household_invitation('61000000-0000-0000-0000-000000000002') is null then raise exception 'not joined'; end if; end $d$$q$, false);
 rollback;
