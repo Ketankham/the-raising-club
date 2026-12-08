@@ -105,6 +105,48 @@ export async function requireOrgCourseAuthor() {
     const o = (Array.isArray(r.organizations) ? r.organizations[0] : r.organizations) as { id: string; name: string };
     return { id: o.id, name: o.name };
   });
-  if (orgs.length === 0) return redirect("/dashboard");
+  if (orgs.length === 0) return redirect("/manage/courses");
   return { ...ctx, orgs };
+}
+
+/**
+ * Courses tab landing (/manage/courses): any owner/admin of an organization.
+ * Returns every org they manage with whether course creation is enabled, so
+ * the page can show the course list or a "request access" state.
+ */
+export async function requireOrgManagerForCourses() {
+  const ctx = await requireUserProfile();
+  if (ctx.profile.role === "admin") return redirect("/admin/courses");
+  const { data: memberships } = await ctx.supabase
+    .from("organization_members")
+    .select("org_id, organizations!inner ( id, name )")
+    .eq("user_id", ctx.user.id)
+    .eq("status", "active")
+    .in("member_role", ["owner", "admin"]);
+  const orgs = (memberships ?? []).map((r: { organizations: unknown }) => {
+    const o = (Array.isArray(r.organizations) ? r.organizations[0] : r.organizations) as { id: string; name: string };
+    return { id: o.id, name: o.name };
+  });
+  if (orgs.length === 0) return redirect("/dashboard");
+
+  // Separate read: if the course-authoring migrations aren't applied yet this
+  // simply comes back empty and every org shows the "request access" state.
+  const { data: flags } = await ctx.supabase
+    .from("organizations")
+    .select("id, can_author_courses, course_author_requested_at")
+    .in("id", orgs.map((o) => o.id));
+  const byId = new Map(
+    ((flags ?? []) as { id: string; can_author_courses: boolean | null; course_author_requested_at: string | null }[]).map((f) => [f.id, f]),
+  );
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const all = orgs.map((o) => {
+    const requestedAt = byId.get(o.id)?.course_author_requested_at ?? null;
+    return {
+      ...o,
+      canAuthor: !!byId.get(o.id)?.can_author_courses,
+      /** Asked for access within the last day (the request button is rate-limited). */
+      requestedRecently: !!requestedAt && +new Date(requestedAt) > dayAgo,
+    };
+  });
+  return { ...ctx, allOrgs: all, orgs: all.filter((o) => o.canAuthor).map(({ id, name }) => ({ id, name })) };
 }

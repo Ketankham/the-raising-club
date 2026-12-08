@@ -82,16 +82,16 @@ export default async function LocaleLayout({
       onboardingIncomplete =
         !!role && role !== "admin" && !!data.registered_at && !data.onboarding_completed_at;
     }
-    // Org owners/admins of an org enabled for course authoring get a sidebar entry.
+    // Org owners/admins always get the Courses tab; if course creation isn't
+    // enabled yet, the page explains it and lets them request access.
     if (role === "organization") {
-      const { count: authorOrgs } = await supabase
+      const { count: managedOrgs } = await supabase
         .from("organization_members")
-        .select("org_id, organizations!inner ( can_author_courses )", { count: "exact", head: true })
+        .select("org_id", { count: "exact", head: true })
         .eq("user_id", user.id)
         .eq("status", "active")
-        .in("member_role", ["owner", "admin"])
-        .eq("organizations.can_author_courses", true);
-      canAuthorCourses = (authorOrgs ?? 0) > 0;
+        .in("member_role", ["owner", "admin"]);
+      canAuthorCourses = (managedOrgs ?? 0) > 0;
     }
     // Unread badge for the sidebar bell (cheap count; RLS scopes it to this user).
     const { count } = await supabase
