@@ -16,10 +16,14 @@ import {
   Award,
   FileText,
   Check,
+  CircleCheck,
+  Circle,
+  ListChecks,
 } from "lucide-react";
 import { RichTextEditor } from "./rich-text-editor";
 import { saveCourseStructure, submitCourseForReview, withdrawCourseSubmission } from "@/lib/courses/admin-actions";
 import { AgeInput } from "@/components/ui/age-input";
+import { orgCourseReadiness, missingRequired, type ReadinessItem } from "@/lib/courses/readiness";
 import {
   CARE_TYPE_LABELS,
   RESOURCE_KIND_LABELS,
@@ -42,9 +46,9 @@ const uid = () => crypto.randomUUID();
 const inputCls =
   "w-full rounded-xl border border-ink/15 bg-white px-3 py-2 text-sm text-ink placeholder:text-ink-soft/60 focus:border-primary focus:outline-none";
 
-function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Labeled({ id, label, hint, children }: { id?: string; label: string; hint?: string; children: ReactNode }) {
   return (
-    <label className="block">
+    <label id={id} className="block scroll-mt-24">
       {label && <span className="mb-1 block text-sm font-semibold text-ink">{label}</span>}
       {hint && <span className="mb-1.5 block text-xs text-ink-soft">{hint}</span>}
       {children}
@@ -52,9 +56,9 @@ function Labeled({ label, hint, children }: { label: string; hint?: string; chil
   );
 }
 
-function Panel({ title, desc, action, children }: { title: string; desc?: string; action?: ReactNode; children: ReactNode }) {
+function Panel({ id, title, desc, action, children }: { id?: string; title: string; desc?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="rounded-2xl border border-black/5 bg-white p-5 shadow-sm sm:p-6">
+    <section id={id} className="scroll-mt-24 rounded-2xl border border-black/5 bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-bold text-ink">{title}</h2>
@@ -123,6 +127,7 @@ export function CourseEditor({
   const [tab, setTab] = useState<TabId>("details");
   const [openChapter, setOpenChapter] = useState<string | null>(null);
   const [openModule, setOpenModule] = useState<string | null>(null);
+  const [checklistOpen, setChecklistOpen] = useState(false);
 
   const patch = (p: Partial<CourseEditorInput>) => setCourse((c) => ({ ...c, ...p }));
 
@@ -163,19 +168,59 @@ export function CourseEditor({
       }
     });
 
-  // Org authors: save first so reviewers see the latest version, then submit.
+  const showChecklist = () => {
+    setChecklistOpen(true);
+    requestAnimationFrame(() =>
+      document.getElementById("submit-checklist")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+    );
+  };
+
+  // Org authors: anything missing → save their progress and show the checklist;
+  // otherwise the server saves, re-checks the same list, and submits.
   const submitForReview = () =>
     start(async () => {
       setMsg(null);
-      const saved = await saveCourseStructure(course);
-      if (!saved.ok) {
-        setMsg({ kind: "err", text: saved.message ?? `Could not save (${saved.reason}).` });
+      const missing = missingRequired(readiness);
+      if (missing.length) {
+        const saved = await saveCourseStructure(course);
+        setMsg({
+          kind: "err",
+          text: saved.ok
+            ? `Saved. Finish ${missing.length} item${missing.length === 1 ? "" : "s"} on the checklist before submitting.`
+            : saved.message ?? `Could not save (${saved.reason}).`,
+        });
+        if (saved.ok) router.refresh();
+        showChecklist();
         return;
       }
-      const res = await submitCourseForReview(course.id);
+      const res = await submitCourseForReview(course);
       setMsg(res.ok ? { kind: "ok", text: "Submitted for review." } : { kind: "err", text: res.message });
+      if (!res.ok && res.missing?.length) showChecklist();
       router.refresh();
     });
+
+  // Checklist "Fix" → the tab, chapter/module and field that needs it.
+  const jumpTo = (item: ReadinessItem) => {
+    setTab(item.tab);
+    if (item.chapterId) setOpenChapter(item.chapterId);
+    setOpenModule(item.moduleId ?? null);
+    const target = item.moduleId
+      ? `module-${item.moduleId}`
+      : item.chapterId
+        ? `chapter-${item.chapterId}`
+        : item.field
+          ? `field-${item.field}`
+          : null;
+    setTimeout(() => {
+      const el = target ? document.getElementById(target) : null;
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.querySelector<HTMLElement>("input, textarea, select")?.focus({ preventScroll: true });
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }, 60);
+  };
 
   const withdraw = () =>
     start(async () => {
@@ -188,6 +233,7 @@ export function CourseEditor({
   const reviewStatus = review?.reviewStatus ?? "none";
   const canSubmit = isOrgMode && reviewStatus !== "pending" && !(isLive && reviewStatus === "approved");
   const canWithdraw = isOrgMode && reviewStatus === "pending" && !isLive;
+  const readiness = isOrgMode ? orgCourseReadiness(course, { agreementAccepted }) : [];
 
   const tabIndex = TABS.findIndex((t) => t.id === tab);
   const nextTab = TABS[tabIndex + 1];
@@ -199,6 +245,16 @@ export function CourseEditor({
     <div className="pb-28">
       {/* REVIEW STATUS (org courses) ------------------------------------------ */}
       {isOrgCourse && <ReviewBanner review={review!} isLive={isLive} isOrgMode={isOrgMode} />}
+
+      {/* SUBMISSION CHECKLIST (org authors) ----------------------------------- */}
+      {canSubmit && (
+        <SubmitChecklist
+          items={readiness}
+          open={checklistOpen}
+          onToggle={() => setChecklistOpen((o) => !o)}
+          onFix={jumpTo}
+        />
+      )}
 
       {/* STEP TABS ---------------------------------------------------------- */}
       <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -227,20 +283,20 @@ export function CourseEditor({
         <div className="space-y-6">
           <Panel title="Course details" desc="The essentials shown on the listing and detail page.">
             <div className="grid gap-4">
-              <Labeled label="Title">
+              <Labeled id="field-title" label="Title">
                 <input className={inputCls} value={course.title} onChange={(e) => patch({ title: e.target.value })} />
               </Labeled>
               <Labeled label="Subtitle" hint="A short tagline under the title.">
                 <input className={inputCls} value={course.subtitle} onChange={(e) => patch({ subtitle: e.target.value })} />
               </Labeled>
-              <Labeled label="Summary" hint="The blurb on the course card.">
+              <Labeled id="field-summary" label="Summary" hint="The blurb on the course card.">
                 <textarea className={inputCls} rows={2} value={course.summary} onChange={(e) => patch({ summary: e.target.value })} />
               </Labeled>
-              <Labeled label="Description" hint="The longer description on the detail page.">
+              <Labeled id="field-description" label="Description" hint="The longer description on the detail page.">
                 <textarea className={inputCls} rows={4} value={course.description} onChange={(e) => patch({ description: e.target.value })} />
               </Labeled>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Labeled label="Cover image URL">
+                <Labeled id="field-cover" label="Cover image URL">
                   <input className={inputCls} value={course.coverImageUrl} onChange={(e) => patch({ coverImageUrl: e.target.value })} placeholder="https://…" />
                 </Labeled>
                 <div className="grid grid-cols-[110px_1fr] gap-2">
@@ -256,7 +312,7 @@ export function CourseEditor({
                   </Labeled>
                 </div>
               </div>
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div id="field-category" className="grid scroll-mt-24 gap-4 sm:grid-cols-3">
                 <Labeled label="Category">
                   <select className={inputCls} value={course.categoryId ?? ""} onChange={(e) => patch({ categoryId: e.target.value || null })}>
                     <option value="">—</option>
@@ -279,7 +335,7 @@ export function CourseEditor({
               <div className="grid gap-4 sm:grid-cols-4">
                 <AgeInput label="Age min" valueMonths={course.ageMinMonths ?? null} onChange={(v) => patch({ ageMinMonths: v ?? undefined })} className={inputCls} />
                 <AgeInput label="Age max" valueMonths={course.ageMaxMonths ?? null} onChange={(v) => patch({ ageMaxMonths: v ?? undefined })} className={inputCls} />
-                <Labeled label="Est. learning (min)">
+                <Labeled id="field-minutes" label="Est. learning (min)">
                   <input type="number" min={0} className={inputCls} value={course.estimatedLearningMinutes ?? ""} onChange={(e) => patch({ estimatedLearningMinutes: e.target.value ? Number(e.target.value) : null })} />
                 </Labeled>
                 <Labeled label="Mode">
@@ -305,6 +361,7 @@ export function CourseEditor({
                 </label>
                 )}
                 {isOrgMode && (
+                  <div id="field-price" className="w-full scroll-mt-24">
                   <OrgPriceFields
                     isFree={course.audience === "org_members" ? true : course.isFree}
                     priceCents={course.priceCents}
@@ -315,6 +372,7 @@ export function CourseEditor({
                     locked={!agreementAccepted}
                     onChange={(isFree, priceCents) => patch({ isFree, priceCents })}
                   />
+                  </div>
                 )}
                 {!isOrgMode && !course.isFree && (
                   <>
@@ -338,7 +396,7 @@ export function CourseEditor({
             </div>
           </Panel>
 
-          <Panel title="Skills" desc="Caregivers who complete this course earn these skills (searchable in the marketplace).">
+          <Panel id="field-skills" title="Skills" desc="Caregivers who complete this course earn these skills (searchable in the marketplace).">
             <div className="flex flex-wrap gap-2">
               {taxonomy.skills.map((s) => {
                 const on = course.skillIds.includes(s.id);
@@ -374,7 +432,7 @@ export function CourseEditor({
             {course.chapters.map((ch, ci) => {
               const isOpen = openChapter === ch.id;
               return (
-                <div key={ch.id} className="overflow-hidden rounded-xl border border-ink/10">
+                <div key={ch.id} id={`chapter-${ch.id}`} className="scroll-mt-24 overflow-hidden rounded-xl border border-ink/10">
                   {/* chapter header row */}
                   <div
                     onClick={() => { setOpenChapter(isOpen ? null : ch.id); setOpenModule(null); }}
@@ -406,7 +464,7 @@ export function CourseEditor({
                         {ch.modules.map((m, mi) => {
                           const mOpen = openModule === m.id;
                           return (
-                            <div key={m.id} className="overflow-hidden rounded-lg border border-ink/10">
+                            <div key={m.id} id={`module-${m.id}`} className="scroll-mt-24 overflow-hidden rounded-lg border border-ink/10">
                               <div
                                 onClick={() => setOpenModule(mOpen ? null : m.id)}
                                 className={`flex cursor-pointer items-center gap-2 px-3 py-2 ${mOpen ? "bg-cream/60" : "bg-white hover:bg-cream/30"}`}
@@ -477,6 +535,11 @@ export function CourseEditor({
 
       {/* SAVE BAR ----------------------------------------------------------- */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/95 backdrop-blur lg:pl-60">
+        {msg && (
+          <p role="status" className={`mx-auto max-w-4xl px-4 pt-2 text-xs font-medium sm:hidden ${msg.kind === "ok" ? "text-[#7ba84f]" : "text-red-600"}`}>
+            {msg.text}
+          </p>
+        )}
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
             <select
@@ -518,14 +581,94 @@ export function CourseEditor({
               <Save size={16} /> {pending ? "Saving…" : isOrgMode ? "Save" : "Save course"}
             </button>
             {canSubmit && (
-              <button type="button" onClick={submitForReview} disabled={pending} className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
-                <Check size={16} /> Submit for review
+              <button type="button" onClick={submitForReview} disabled={pending} className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary/90 disabled:opacity-60 sm:px-6">
+                <Check size={16} /> <span className="sm:hidden">Submit</span><span className="hidden sm:inline">Submit for review</span>
               </button>
             )}
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+// --- submission checklist ----------------------------------------------------
+/** What's still needed before an org course can be submitted, with a "Fix"
+ *  link to each spot. Required items block submit; suggestions don't. */
+function SubmitChecklist({
+  items,
+  open,
+  onToggle,
+  onFix,
+}: {
+  items: ReadinessItem[];
+  open: boolean;
+  onToggle: () => void;
+  onFix: (item: ReadinessItem) => void;
+}) {
+  const required = items.filter((i) => i.required);
+  const done = required.filter((i) => i.ok).length;
+  const left = required.length - done;
+  const suggestions = items.filter((i) => !i.required);
+  const ready = left === 0;
+  const pct = required.length ? Math.round((done / required.length) * 100) : 100;
+
+  const row = (i: ReadinessItem) => (
+    <li key={i.id} className="flex items-start gap-2.5 py-1.5">
+      {i.ok ? (
+        <CircleCheck size={18} className="mt-0.5 shrink-0 text-[#7ba84f]" aria-label="Done" />
+      ) : (
+        <Circle size={18} className={`mt-0.5 shrink-0 ${i.required ? "text-red-500" : "text-ink-soft/50"}`} aria-label="Missing" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className={`text-sm ${i.ok ? "text-ink-soft" : "font-medium text-ink"}`}>{i.label}</p>
+        {!i.ok && i.detail && <p className="text-xs text-ink-soft">{i.detail}</p>}
+      </div>
+      {!i.ok && (
+        <button
+          type="button"
+          onClick={() => onFix(i)}
+          className="shrink-0 rounded-full border border-ink/15 px-3 py-1 text-xs font-semibold text-ink hover:bg-cream"
+        >
+          {i.required ? "Fix" : "Add"}
+        </button>
+      )}
+    </li>
+  );
+
+  return (
+    <section id="submit-checklist" className="mb-5 scroll-mt-24 rounded-2xl border border-black/5 bg-white shadow-sm">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-3 px-5 py-4 text-left"
+      >
+        <ListChecks size={20} className={`shrink-0 ${ready ? "text-[#7ba84f]" : "text-primary"}`} />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-ink">
+            {ready ? "Ready to submit" : `Before you submit: ${left} item${left === 1 ? "" : "s"} left`}
+          </p>
+          <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-cream" aria-hidden>
+            <div className={`h-full rounded-full ${ready ? "bg-[#7ba84f]" : "bg-primary"}`} style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+        <span className="shrink-0 text-xs text-ink-soft">{done}/{required.length}</span>
+        <ChevronDown size={18} className={`shrink-0 text-ink-soft transition ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="border-t border-ink/10 px-5 pb-4 pt-2">
+          <ul>{required.map(row)}</ul>
+          {suggestions.some((i) => !i.ok) && (
+            <>
+              <p className="mt-3 text-xs font-bold uppercase tracking-wide text-ink-soft">Recommended (optional)</p>
+              <p className="mb-1 text-xs text-ink-soft">These help learners find your course but won&apos;t stop you submitting.</p>
+              <ul>{suggestions.map(row)}</ul>
+            </>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -114,6 +114,19 @@ select pg_temp.v('  ...forced to draft, not featured, host = org', (select statu
 select pg_temp.t('ATTACK create course for another org',    '00000000-0000-0000-0000-00000000000b', $q$insert into courses(slug,title,org_id,created_by) values ('o2','o2','10000000-0000-0000-0000-000000000002',auth.uid())$q$, true);
 select pg_temp.t('ATTACK non-enabled org owner',            '00000000-0000-0000-0000-00000000000f', $q$insert into courses(slug,title,org_id,created_by) values ('o3','o3','10000000-0000-0000-0000-000000000002',auth.uid())$q$, true);
 select pg_temp.t('legit: author adds a chapter + module',   '00000000-0000-0000-0000-00000000000b', $q$insert into course_chapters(id,course_id,title) values ('29100000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','Ch'); insert into course_modules(id,course_id,chapter_id,title,body) values ('29200000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','29100000-0000-0000-0000-000000000001','M','<p>x</p>')$q$, false);
+-- The course editor's save (admin-actions.ts syncRows). Upsert can't work on the
+-- column-restricted content tables; insert-new + update-by-id must.
+select pg_temp.t('known: upsert on course_modules is refused', '00000000-0000-0000-0000-00000000000b', $q$insert into course_modules(id,course_id,chapter_id,title,body) values ('29200000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','29100000-0000-0000-0000-000000000001','M','<p>y</p>') on conflict (id) do update set body = excluded.body$q$, true);
+select pg_temp.t('legit: editor save (read ids, insert new, update existing)', '00000000-0000-0000-0000-00000000000b', $q$do $d$ begin
+  if not exists (select 1 from course_modules where course_id='29000000-0000-0000-0000-000000000001' and id='29200000-0000-0000-0000-000000000001') then raise exception 'own id not readable'; end if;
+  insert into course_modules(id,course_id,chapter_id,title,body,video_url,position) values ('29200000-0000-0000-0000-000000000002','29000000-0000-0000-0000-000000000001','29100000-0000-0000-0000-000000000001','M2','<p>b</p>','https://v.test/2',1);
+  update course_modules set title='M', body='<p>x2</p>', video_url='https://v.test/1', position=0 where id='29200000-0000-0000-0000-000000000001';
+  if not found then raise exception 'update hit 0 rows'; end if;
+  insert into course_module_resources(id,course_id,module_id,label,kind,url,position) values ('29300000-0000-0000-0000-000000000001','29000000-0000-0000-0000-000000000001','29200000-0000-0000-0000-000000000001','R','link','https://r.test',0);
+  update course_module_resources set url='https://r.test/2' where id='29300000-0000-0000-0000-000000000001';
+  delete from course_modules where course_id='29000000-0000-0000-0000-000000000001' and id not in ('29200000-0000-0000-0000-000000000001');
+end $d$$q$, false);
+select pg_temp.v('  ...body saved, extra module pruned', (select count(*)=1 and bool_and(body='<p>x2</p>') from course_modules where course_id='29000000-0000-0000-0000-000000000001'));
 select pg_temp.t('ATTACK author self-publishes (ignored)',  '00000000-0000-0000-0000-00000000000b', $q$update courses set status='published', is_featured=true, review_status='approved' where id='29000000-0000-0000-0000-000000000001'$q$, false);
 select pg_temp.v('  ...still draft, not approved/featured', (select status='draft' and review_status='none' and not is_featured from courses where id='29000000-0000-0000-0000-000000000001'));
 select pg_temp.t('ATTACK org staff edits the course (0 rows)', '00000000-0000-0000-0000-00000000000e', $q$update courses set title='hacked' where id='29000000-0000-0000-0000-000000000001'$q$, false);

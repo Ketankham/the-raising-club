@@ -8,6 +8,7 @@ import { cancelCourseEnrollment } from "./refund";
 import { sanitizeRichHtml } from "@/lib/sanitize-html";
 import { emitNotification } from "@/lib/notifications/emit";
 import type { CourseEditorInput, BundleInput, SaveResult } from "./types";
+import { orgCourseReadiness, missingRequired } from "./readiness";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -118,9 +119,16 @@ function slugify(title: string, fallback: string): string {
   return `${base || fallback}-${suffix}`;
 }
 
-/** Upsert the given rows (each carries a stable id), then delete any rows in
+/** Write the given rows (each carries a stable id), then delete any rows in
  *  the same scope that are no longer present. Preserves ids => learner progress
- *  tied to module/question ids survives edits. */
+ *  tied to module/question ids survives edits.
+ *
+ *  Deliberately NOT an upsert: course_modules / course_module_resources only
+ *  grant SELECT on some columns (0048 §16 hides body / video_url / url from
+ *  direct reads), and Postgres refuses INSERT ... ON CONFLICT DO UPDATE on
+ *  such a table under RLS ("permission denied for table course_modules").
+ *  Plain INSERT for new ids + UPDATE by id for existing ones only needs the
+ *  readable `id` column. */
 async function syncRows(
   supabase: any,
   table: string,
@@ -129,8 +137,24 @@ async function syncRows(
   scopeId: string,
 ) {
   if (rows.length) {
-    const { error } = await supabase.from(table).upsert(rows);
-    if (error) throw new Error(`${table}: ${error.message}`);
+    const { data: existing, error: readErr } = await supabase
+      .from(table)
+      .select("id")
+      .eq(scopeCol, scopeId);
+    if (readErr) throw new Error(`${table}: ${readErr.message}`);
+    const have = new Set<string>((existing ?? []).map((r: { id: string }) => r.id));
+
+    const fresh = rows.filter((r) => !have.has(r.id));
+    if (fresh.length) {
+      const { error } = await supabase.from(table).insert(fresh);
+      if (error) throw new Error(`${table}: ${error.message}`);
+    }
+    const changed = rows.filter((r) => have.has(r.id));
+    const results = await Promise.all(
+      changed.map(({ id, ...rest }) => supabase.from(table).update(rest).eq("id", id)),
+    );
+    const failed = results.find((r: { error: { message: string } | null }) => r.error);
+    if (failed) throw new Error(`${table}: ${failed.error.message}`);
   }
   const ids = rows.map((r) => r.id);
   let del = supabase.from(table).delete().eq(scopeCol, scopeId);
@@ -494,15 +518,36 @@ export async function deleteBundle(id: string): Promise<SaveResult> {
 // ---------------------------------------------------------------------------
 // Org course review workflow (0050)
 // ---------------------------------------------------------------------------
-export type ReviewActionResult = { ok: true } | { ok: false; message: string };
+export type ReviewActionResult =
+  | { ok: true }
+  | { ok: false; message: string; /** Checklist labels still missing (submit only). */ missing?: string[] };
 
 const fail = (message: string): ReviewActionResult => ({ ok: false, message });
 
-/** Org author submits a draft (or a course with requested changes) for review. */
-export async function submitCourseForReview(courseId: string): Promise<ReviewActionResult> {
+/** Org author submits a draft (or a course with requested changes) for review.
+ *  Saves the editor's current state first (so reviewers see the latest
+ *  version), then re-checks the same checklist the editor shows. */
+export async function submitCourseForReview(input: CourseEditorInput): Promise<ReviewActionResult> {
   const auth = await requireCourseAuthor();
   if (!auth.ok) return fail("You can't submit this course.");
   const { supabase } = auth;
+  const courseId = input.id;
+
+  const saved = await saveCourseStructure(input);
+  if (!saved.ok) return fail(saved.message ?? "Could not save the course. Please try again.");
+
+  const { data: owner } = await supabase.from("courses").select("org_id").eq("id", courseId).maybeSingle();
+  const orgId = (owner as any)?.org_id as string | undefined;
+  if (!orgId) return fail("Course not found.");
+  const { data: agreed } = await supabase.rpc("org_has_current_agreement", { target_org: orgId });
+  const missing = missingRequired(orgCourseReadiness(input, { agreementAccepted: agreed === true }));
+  if (missing.length) {
+    return {
+      ok: false,
+      message: `Saved. Finish ${missing.length} item${missing.length === 1 ? "" : "s"} on the checklist before submitting.`,
+      missing: missing.map((m) => m.label),
+    };
+  }
 
   const { data: c } = await supabase
     .from("courses")
@@ -510,18 +555,21 @@ export async function submitCourseForReview(courseId: string): Promise<ReviewAct
     .eq("id", courseId)
     .maybeSingle();
   if (!c || !(c as any).org_id) return fail("Course not found.");
-  if ((c as any).review_status === "pending") return fail("This course is already waiting for review.");
   if (!((c as any).course_modules ?? []).length) {
     return fail("Add at least one chapter with a module before submitting.");
   }
 
-  const { data: updated, error } = await supabase
-    .from("courses")
-    .update({ review_status: "pending" })
-    .eq("id", courseId)
-    .select("review_status")
-    .maybeSingle();
-  if (error || (updated as any)?.review_status !== "pending") return fail("Could not submit. Please try again.");
+  // Saving an edit to a LIVE course already queues it for re-review (0050
+  // trigger), so "pending" here means our save did it: still notify admins.
+  if ((c as any).review_status !== "pending") {
+    const { data: updated, error } = await supabase
+      .from("courses")
+      .update({ review_status: "pending" })
+      .eq("id", courseId)
+      .select("review_status")
+      .maybeSingle();
+    if (error || (updated as any)?.review_status !== "pending") return fail("Could not submit. Please try again.");
+  }
 
   await notifyAdmins("course.review_submitted", {
     org_name: (c as any).host_name ?? "An organization",
