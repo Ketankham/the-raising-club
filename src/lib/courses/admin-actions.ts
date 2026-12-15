@@ -118,9 +118,16 @@ function slugify(title: string, fallback: string): string {
   return `${base || fallback}-${suffix}`;
 }
 
-/** Upsert the given rows (each carries a stable id), then delete any rows in
+/** Write the given rows (each carries a stable id), then delete any rows in
  *  the same scope that are no longer present. Preserves ids => learner progress
- *  tied to module/question ids survives edits. */
+ *  tied to module/question ids survives edits.
+ *
+ *  Deliberately NOT an upsert: course_modules / course_module_resources only
+ *  grant SELECT on some columns (0048 §16 hides body / video_url / url from
+ *  direct reads), and Postgres refuses INSERT ... ON CONFLICT DO UPDATE on
+ *  such a table under RLS ("permission denied for table course_modules").
+ *  Plain INSERT for new ids + UPDATE by id for existing ones only needs the
+ *  readable `id` column. */
 async function syncRows(
   supabase: any,
   table: string,
@@ -129,8 +136,24 @@ async function syncRows(
   scopeId: string,
 ) {
   if (rows.length) {
-    const { error } = await supabase.from(table).upsert(rows);
-    if (error) throw new Error(`${table}: ${error.message}`);
+    const { data: existing, error: readErr } = await supabase
+      .from(table)
+      .select("id")
+      .eq(scopeCol, scopeId);
+    if (readErr) throw new Error(`${table}: ${readErr.message}`);
+    const have = new Set<string>((existing ?? []).map((r: { id: string }) => r.id));
+
+    const fresh = rows.filter((r) => !have.has(r.id));
+    if (fresh.length) {
+      const { error } = await supabase.from(table).insert(fresh);
+      if (error) throw new Error(`${table}: ${error.message}`);
+    }
+    const changed = rows.filter((r) => have.has(r.id));
+    const results = await Promise.all(
+      changed.map(({ id, ...rest }) => supabase.from(table).update(rest).eq("id", id)),
+    );
+    const failed = results.find((r: { error: { message: string } | null }) => r.error);
+    if (failed) throw new Error(`${table}: ${failed.error.message}`);
   }
   const ids = rows.map((r) => r.id);
   let del = supabase.from(table).delete().eq(scopeCol, scopeId);
